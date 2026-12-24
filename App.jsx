@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef } from "react";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // SUPABASE CLIENT
@@ -106,21 +106,12 @@ function subscribe(tables, callback) {
 const fmt = n => "TZS " + Number(n||0).toLocaleString();
 const fmtD = iso => new Date(iso).toLocaleDateString("en-TZ",{day:"2-digit",month:"short",year:"numeric"});
 const fmtT = iso => new Date(iso).toLocaleTimeString("en-TZ",{hour:"2-digit",minute:"2-digit"});
-const fmtAge = iso => {
-  const diff = Date.now() - new Date(iso).getTime();
-  const hrs = Math.floor(diff/3600000);
-  const days = Math.floor(diff/86400000);
-  if(days>0)return days+"d ago";
-  if(hrs>0)return hrs+"h ago";
-  return Math.floor(diff/60000)+"m ago";
-};
 const cleanPhone = p => p.replace(/\s+/g,"").replace(/^\+/,"").replace(/^0/,"255");
-const dueSoon = iso => new Date(iso).getTime() - Date.now() <= 2*86400000;
 const dueLabel = iso => {
   const end = new Date(iso);
   if(end.toDateString()===new Date().toDateString())return "Closes today";
   const diff = end.getTime() - Date.now();
-  return diff<0?"Closing overdue":Math.ceil(diff/86400000)+"d left";
+  return diff<0?"Closing overdue":Math.ceil(diff/86400000)===1?"1 day left":Math.ceil(diff/86400000)+" days left";
 };
 // Adds newly fetched messages to the ones on screen, oldest first
 const mergeMessages = (prev,rows) => {
@@ -138,41 +129,52 @@ const authMessage = e => {
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
-// PALETTE
+// LOOK
+// One colour for things you tap, red only when something is wrong, ink and grey for the rest.
+// Text is 16 for reading and 14 for the small print. Lists are ruled lines, not boxes.
 // ─────────────────────────────────────────────────────────────────────────────
-const C = {
-  bg:"#07090f", surface:"#0d1117", card:"#111820", cardHover:"#151e28",
-  border:"#1a2738", borderHover:"#22334a",
-  accent:"#2563eb", accentSoft:"rgba(37,99,235,.12)",
-  green:"#059669", greenSoft:"rgba(5,150,105,.12)",
-  amber:"#d97706", amberSoft:"rgba(217,119,6,.12)",
-  red:"#dc2626", redSoft:"rgba(220,38,38,.12)",
-  purple:"#7c3aed",
-  text:"#e2e8f0", textMid:"#7a90a4", muted:"#3d5166",
-};
+const C = { bg:"#ffffff", surface:"#f2f4f2", border:"#dce1dd", text:"#14201b", muted:"#5a6660", accent:"#0b5d4a", mine:"#d9eae3", red:"#b42318" };
+const small = { color:C.muted, fontSize:14, lineHeight:1.45 };
+const money = { fontWeight:600, fontVariantNumeric:"tabular-nums", whiteSpace:"nowrap" };
 
-// ─────────────────────────────────────────────────────────────────────────────
-// UI ATOMS
-// ─────────────────────────────────────────────────────────────────────────────
-const Card = ({children,style={},onClick})=>(
-  <div onClick={onClick} style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:12,padding:20,...style}}
-    onMouseEnter={onClick?e=>{e.currentTarget.style.borderColor=C.borderHover;e.currentTarget.style.background=C.cardHover;}:null}
-    onMouseLeave={onClick?e=>{e.currentTarget.style.borderColor=C.border;e.currentTarget.style.background=C.card;}:null}
-  >{children}</div>
+const Title=({children})=><h2 style={{margin:0,fontSize:24,fontWeight:700,lineHeight:1.2}}>{children}</h2>;
+const Section=({title,action,children,first})=>(
+  <section style={{marginTop:first?0:30}}>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12}}><h3 style={{margin:0,fontSize:17,fontWeight:700}}>{title}</h3>{action}</div>
+    {children}
+  </section>
 );
-const Inp=({label,error,...p})=>(
-  <div style={{marginBottom:14}}>
-    {label&&<div style={{color:C.textMid,fontSize:12,fontWeight:600,marginBottom:5}}>{label}</div>}
-    <input {...p} style={{width:"100%",background:C.surface,border:`1px solid ${error?C.red:C.border}`,borderRadius:8,padding:"10px 12px",color:C.text,fontSize:14,outline:"none",boxSizing:"border-box",...p.style}}
-      onFocus={e=>e.target.style.borderColor=C.accent} onBlur={e=>e.target.style.borderColor=error?C.red:C.border}/>
-    {error&&<div style={{color:C.red,fontSize:12,marginTop:4}}>{error}</div>}
+// One line of a list: what it is on the left, the amount or status on the right
+const Row=({title,sub,value,note,bad,onClick,children})=>(
+  <div style={{borderBottom:`1px solid ${C.border}`,padding:"13px 0"}}>
+    <div onClick={onClick} style={{display:"flex",gap:16,justifyContent:"space-between",cursor:onClick?"pointer":"auto"}}>
+      <div style={{minWidth:0,flex:1}}><div style={{fontWeight:600}}>{title}</div>{sub&&<div style={small}>{sub}</div>}</div>
+      {(value||note)&&<div style={{textAlign:"right",flexShrink:0}}>{value&&<div style={money}>{value}</div>}{note&&<div style={{...small,color:bad?C.red:C.muted}}>{note}</div>}</div>}
+    </div>
+    {children}
   </div>
+);
+const Note=({children})=><div style={{background:C.surface,borderRadius:8,padding:"12px 14px",marginBottom:16,fontSize:15}}>{children}</div>;
+const Err=({children})=><div role="alert" style={{color:C.red,fontSize:15,marginBottom:12}}>{children}</div>;
+const Empty=({children})=><div style={{color:C.muted,padding:"18px 0"}}>{children}</div>;
+const Bar=({part,of})=><div style={{height:6,background:C.border,borderRadius:3,overflow:"hidden",margin:"10px 0 8px"}}><div style={{height:"100%",width:`${of>0?Math.round(part/of*100):0}%`,background:C.accent}}/></div>;
+const Link=({children,color=C.accent,style={},...p})=><button {...p} style={{background:"none",border:"none",color,fontSize:15,fontWeight:600,cursor:"pointer",padding:"8px 0",...style}}>{children}</button>;
+const Back=({onClick})=><button aria-label="Back" onClick={onClick} style={{background:"none",border:"none",color:C.text,cursor:"pointer",padding:"10px 12px 10px 0",display:"flex",flexShrink:0}}><Icon d="M15 5l-7 7 7 7"/></button>;
+const Icon=({d})=><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d}/></svg>;
+const Label=({children})=><div style={{fontSize:15,fontWeight:600,marginBottom:6}}>{children}</div>;
+const field={width:"100%",background:C.bg,border:`1px solid #aab4ae`,borderRadius:8,padding:"12px",color:C.text,fontSize:16,minHeight:48};
+const Inp=({label,error,...p})=>(
+  <label style={{display:"block",marginBottom:16}}>
+    {label&&<Label>{label}</Label>}
+    <input {...p} style={{...field,...(error?{borderColor:C.red}:{}),...p.style}}/>
+    {error&&<div style={{color:C.red,fontSize:14,marginTop:4}}>{error}</div>}
+  </label>
 );
 const Sel=({label,children,...p})=>(
-  <div style={{marginBottom:14}}>
-    {label&&<div style={{color:C.textMid,fontSize:12,fontWeight:600,marginBottom:5}}>{label}</div>}
-    <select {...p} style={{width:"100%",background:C.surface,border:`1px solid ${C.border}`,borderRadius:8,padding:"10px 12px",color:C.text,fontSize:14,outline:"none",boxSizing:"border-box"}}>{children}</select>
-  </div>
+  <label style={{display:"block",marginBottom:16}}>
+    {label&&<Label>{label}</Label>}
+    <select {...p} style={field}>{children}</select>
+  </label>
 );
 const Btn=({children,variant="primary",onClick,style={},disabled,full,size="md"})=>{
   // While an async action runs the button is off, so a double tap can't record money twice
@@ -186,52 +188,39 @@ const Btn=({children,variant="primary",onClick,style={},disabled,full,size="md"}
     running.current=false;setBusy(false);
   }
   const off=disabled||busy;
-  const pad=size==="sm"?"6px 12px":size==="lg"?"13px 28px":"9px 18px";
-  const fs=size==="sm"?12:size==="lg"?15:13;
-  const v={primary:{background:C.accent,color:"#fff",border:"none"},success:{background:C.green,color:"#fff",border:"none"},danger:{background:C.red,color:"#fff",border:"none"},ghost:{background:"transparent",color:C.textMid,border:`1px solid ${C.border}`},subtle:{background:C.accentSoft,color:C.accent,border:`1px solid rgba(37,99,235,.25)`}};
-  return <button onClick={click} disabled={off} style={{borderRadius:8,padding:pad,fontWeight:600,fontSize:fs,cursor:off?"not-allowed":"pointer",opacity:off?.45:1,fontFamily:"inherit",width:full?"100%":"auto",...v[variant],...style}}>{children}</button>;
+  const v={primary:{background:C.accent,color:"#fff",borderColor:C.accent},plain:{background:C.bg,color:C.text,borderColor:"#aab4ae"},danger:{background:C.bg,color:C.red,borderColor:C.red}};
+  return <button onClick={click} disabled={off} style={{border:"1px solid",borderRadius:8,padding:size==="sm"?"0 14px":"0 20px",minHeight:size==="sm"?40:48,fontWeight:600,fontSize:size==="sm"?15:16,cursor:off?"not-allowed":"pointer",opacity:off?.45:1,width:full?"100%":"auto",...v[variant],...style}}>{children}</button>;
 };
-const Badge=({color,children,style={}})=>(
-  <span style={{background:color+"18",color,border:`1px solid ${color}28`,borderRadius:4,padding:"2px 8px",fontSize:11,fontWeight:700,letterSpacing:".04em",textTransform:"uppercase",...style}}>{children}</span>
-);
-const ExampleBadge=()=><Badge color={C.purple} style={{marginLeft:8,verticalAlign:"middle"}}>Example</Badge>;
-const Divider=({style={}})=><div style={{height:1,background:C.border,margin:"16px 0",...style}}/>;
-const Modal=({title,onClose,children,width=460})=>(
-  <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.8)",zIndex:1000,display:"flex",alignItems:"center",justifyContent:"center",padding:16}} onClick={onClose}>
-    <div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:14,padding:24,width:"100%",maxWidth:width,maxHeight:"92vh",overflowY:"auto"}} onClick={e=>e.stopPropagation()}>
-      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:20}}>
-        <div style={{color:C.text,fontWeight:700,fontSize:16}}>{title}</div>
-        <button onClick={onClose} style={{background:"none",border:"none",color:C.muted,fontSize:22,cursor:"pointer",lineHeight:1,padding:"0 0 0 12px"}}>×</button>
+const Modal=({title,onClose,children})=>(
+  <div style={{position:"fixed",inset:0,background:"rgba(20,32,27,.5)",zIndex:1000,display:"flex",alignItems:"center",justifyContent:"center",padding:16}} onClick={onClose}>
+    <div role="dialog" aria-label={title} style={{background:C.bg,borderRadius:12,padding:20,width:"100%",maxWidth:460,maxHeight:"92vh",overflowY:"auto"}} onClick={e=>e.stopPropagation()}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16}}>
+        <div style={{fontWeight:700,fontSize:19}}>{title}</div>
+        <button aria-label="Close" onClick={onClose} style={{background:"none",border:"none",color:C.muted,cursor:"pointer",padding:8,margin:-8,display:"flex"}}><Icon d="M6 6l12 12M18 6L6 18"/></button>
       </div>
       {children}
     </div>
   </div>
 );
 function PinPad({value,onChange,label}) {
-  const keys=["1","2","3","4","5","6","7","8","9","","0","<"];
+  const keys=["1","2","3","4","5","6","7","8","9","","0","Delete"];
   return (
-    <div style={{marginBottom:14}}>
-      {label&&<div style={{color:C.textMid,fontSize:12,fontWeight:600,marginBottom:10,textAlign:"center"}}>{label}</div>}
-      <div style={{display:"flex",justifyContent:"center",gap:16,marginBottom:18}}>
-        {[0,1,2,3].map(i=><div key={i} style={{width:12,height:12,borderRadius:"50%",background:i<value.length?C.accent:"transparent",border:`2px solid ${i<value.length?C.accent:C.border}`,transition:"all .12s"}}/>)}
+    <div style={{marginBottom:16}}>
+      {label&&<div style={{fontWeight:600,marginBottom:12,textAlign:"center"}}>{label}</div>}
+      <div style={{display:"flex",justifyContent:"center",gap:18,marginBottom:14}}>
+        {[0,1,2,3].map(i=><div key={i} style={{width:14,height:14,borderRadius:"50%",background:i<value.length?C.text:"transparent",border:`2px solid ${i<value.length?C.text:"#aab4ae"}`}}/>)}
       </div>
-      <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:8,maxWidth:210,margin:"0 auto"}}>
-        {keys.map((k,i)=><button key={i} onClick={()=>{if(!k)return;if(k==="<"){onChange(value.slice(0,-1));return;}if(value.length<4)onChange(value+k);}} style={{background:!k?"transparent":C.surface,border:!k?"none":`1px solid ${C.border}`,borderRadius:10,padding:"13px 0",fontSize:18,fontWeight:600,color:k==="<"?C.red:C.text,cursor:!k?"default":"pointer"}}>{k}</button>)}
+      <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",maxWidth:300,margin:"0 auto"}}>
+        {keys.map((k,i)=>k?<button key={i} onClick={()=>{if(k==="Delete")onChange(value.slice(0,-1));else if(value.length<4)onChange(value+k);}} style={{background:"none",border:"none",borderRadius:8,height:58,fontSize:k==="Delete"?15:26,fontWeight:500,color:C.text,cursor:"pointer"}}>{k}</button>:<span key={i}/>)}
       </div>
     </div>
   );
 }
-const Steps=({current,total})=>(
-  <div style={{display:"flex",gap:6,marginBottom:24}}>
-    {Array.from({length:total}).map((_,i)=><div key={i} style={{flex:1,height:3,borderRadius:2,background:i<current?C.accent:C.border,transition:"background .3s"}}/>)}
-  </div>
-);
 
 // Loading spinner
 const Spinner=()=>(
   <div style={{display:"flex",alignItems:"center",justifyContent:"center",height:200}}>
-    <div style={{width:32,height:32,border:`3px solid ${C.border}`,borderTop:`3px solid ${C.accent}`,borderRadius:"50%",animation:"spin 1s linear infinite"}}/>
-    <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
+    <div style={{width:28,height:28,border:`3px solid ${C.border}`,borderTopColor:C.accent,borderRadius:"50%",animation:"spin 1s linear infinite"}}/>
   </div>
 );
 
@@ -251,19 +240,28 @@ function useAsync(fn, deps=[]) {
 // ─────────────────────────────────────────────────────────────────────────────
 function Landing({onLogin,onRegister}) {
   return (
-    <div style={{minHeight:"100vh",background:C.bg,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:24}}>
-      <div style={{maxWidth:340,width:"100%",textAlign:"center"}}>
-        <div style={{width:48,height:48,background:C.accentSoft,border:`1px solid rgba(37,99,235,.25)`,borderRadius:12,display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 18px",color:C.accent,fontWeight:900,fontSize:16}}>GB</div>
-        <h1 style={{margin:"0 0 8px",fontSize:28,fontWeight:900,color:C.text,letterSpacing:"-.02em"}}>Glass Box</h1>
-        <p style={{color:C.textMid,fontSize:14,lineHeight:1.6,margin:"0 0 32px"}}>Community savings circles built on full transparency.</p>
-        <div style={{display:"flex",flexDirection:"column",gap:10}}>
-          <Btn full size="lg" onClick={onLogin}>Sign In</Btn>
-          <Btn full size="lg" variant="ghost" onClick={onRegister}>Create Account</Btn>
+    <div className="screen" style={{display:"flex",flexDirection:"column",background:C.accent,color:"#fff"}}>
+      <div style={{flex:1,display:"flex",flexDirection:"column",justifyContent:"flex-end",width:"100%",maxWidth:480,margin:"0 auto",padding:"24px 24px 32px"}}>
+        <h1 style={{margin:"0 0 12px",fontSize:46,fontWeight:700,lineHeight:1.02,letterSpacing:"-.02em"}}>Glass Box</h1>
+        <p style={{fontSize:19,lineHeight:1.4,margin:0,maxWidth:320}}>Your savings group's money, where every member can see it.</p>
+      </div>
+      <div style={{background:C.bg}}>
+        <div style={{maxWidth:480,margin:"0 auto",padding:"24px 24px 32px",display:"flex",flexDirection:"column",gap:12}}>
+          <Btn full onClick={onLogin}>Sign in</Btn>
+          <Btn full variant="plain" onClick={onRegister}>Create account</Btn>
         </div>
       </div>
     </div>
   );
 }
+
+const AuthPage=({title,sub,onBack,children})=>(
+  <div style={{maxWidth:420,margin:"0 auto",padding:"12px 24px 32px"}}>
+    <Back onClick={onBack}/>
+    <div style={{margin:"16px 0 24px"}}><Title>{title}</Title>{sub&&<div style={{color:C.muted,marginTop:4}}>{sub}</div>}</div>
+    {children}
+  </div>
+);
 
 function Register({onSuccess,onBack}) {
   const [step,setStep]=useState(1);
@@ -290,26 +288,20 @@ function Register({onSuccess,onBack}) {
   }
 
   return (
-    <div style={{minHeight:"100vh",background:C.bg,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:24}}>
-      <div style={{maxWidth:380,width:"100%"}}>
-        <button onClick={onBack} style={{background:"none",border:"none",color:C.muted,fontSize:13,cursor:"pointer",marginBottom:24,padding:0}}>← Back</button>
-        <h2 style={{color:C.text,margin:"0 0 4px",fontSize:20,fontWeight:800}}>Create Account</h2>
-        <p style={{color:C.muted,fontSize:13,margin:"0 0 20px"}}>{["Your details","Set PIN","Confirm PIN"][step-1]}</p>
-        <Steps current={step} total={3}/>
-        {err.submit&&<div style={{color:C.red,fontSize:13,marginBottom:12}}>{err.submit}</div>}
-        {step===1&&<Card>
-          <Inp label="Full Name" placeholder="Amina Hassan" value={form.name} error={err.name} onChange={e=>setForm(f=>({...f,name:e.target.value}))}/>
-          <Inp label="Phone Number" placeholder="0712 345 678" value={form.phone} error={err.phone} onChange={e=>setForm(f=>({...f,phone:e.target.value}))}/>
-          <Btn full onClick={()=>{if(!form.name.trim()||!form.phone.trim()){setErr({name:!form.name?"Required":"",phone:!form.phone?"Required":""});return;}setErr({});setStep(2);}} disabled={!form.name||!form.phone}>Continue</Btn>
-        </Card>}
-        {step===2&&<Card><PinPad label="Choose a 4-digit PIN" value={pin} onChange={setPin}/><Btn full onClick={()=>pin.length===4&&setStep(3)} disabled={pin.length<4} style={{marginTop:8}}>Continue</Btn></Card>}
-        {step===3&&<Card>
-          <PinPad label="Confirm PIN" value={confirm} onChange={setConfirm}/>
-          {err.pin&&<div style={{color:C.red,fontSize:12,textAlign:"center",marginBottom:10}}>{err.pin}</div>}
-          <Btn full onClick={register} disabled={confirm.length<4||loading} style={{marginTop:8}}>{loading?"Creating...":"Create Account"}</Btn>
-        </Card>}
-      </div>
-    </div>
+    <AuthPage title="Create account" sub={`Step ${step} of 3`} onBack={onBack}>
+      {err.submit&&<Err>{err.submit}</Err>}
+      {step===1&&<>
+        <Inp label="Full name" placeholder="Amina Hassan" value={form.name} error={err.name} onChange={e=>setForm(f=>({...f,name:e.target.value}))}/>
+        <Inp label="Phone number" type="tel" placeholder="0712 345 678" value={form.phone} error={err.phone} onChange={e=>setForm(f=>({...f,phone:e.target.value}))}/>
+        <Btn full onClick={()=>{if(!form.name.trim()||!form.phone.trim()){setErr({name:!form.name?"Required":"",phone:!form.phone?"Required":""});return;}setErr({});setStep(2);}} disabled={!form.name||!form.phone}>Continue</Btn>
+      </>}
+      {step===2&&<><PinPad label="Choose a 4-digit PIN" value={pin} onChange={setPin}/><Btn full onClick={()=>pin.length===4&&setStep(3)} disabled={pin.length<4}>Continue</Btn></>}
+      {step===3&&<>
+        <PinPad label="Enter the same PIN again" value={confirm} onChange={setConfirm}/>
+        {err.pin&&<Err>{err.pin}</Err>}
+        <Btn full onClick={register} disabled={confirm.length<4||loading}>{loading?"Creating...":"Create account"}</Btn>
+      </>}
+    </AuthPage>
   );
 }
 
@@ -328,43 +320,32 @@ function Login({onSuccess,onBack}) {
   }
 
   return (
-    <div style={{minHeight:"100vh",background:C.bg,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:24}}>
-      <div style={{maxWidth:380,width:"100%"}}>
-        <button onClick={onBack} style={{background:"none",border:"none",color:C.muted,fontSize:13,cursor:"pointer",marginBottom:24,padding:0}}>← Back</button>
-        <div style={{textAlign:"center",marginBottom:28}}>
-          <div style={{width:44,height:44,background:C.accentSoft,border:`1px solid rgba(37,99,235,.25)`,borderRadius:12,display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 14px",color:C.accent,fontWeight:900,fontSize:15}}>GB</div>
-          <h2 style={{color:C.text,margin:"0 0 4px",fontWeight:800}}>Welcome back</h2>
+    <AuthPage title="Welcome back" sub={step===2?`Enter the PIN for ${phone}`:null} onBack={onBack}>
+      {err&&<Err>{err}</Err>}
+      {step===1&&<>
+        <Inp label="Phone number" type="tel" placeholder="0712 345 678" value={phone} onChange={e=>setPhone(e.target.value)}/>
+        <Btn full onClick={()=>{setErr("");setStep(2);}} disabled={!phone.trim()}>Continue</Btn>
+      </>}
+      {step===2&&<>
+        <PinPad value={pin} onChange={setPin}/>
+        <Btn full onClick={login} disabled={pin.length<4||loading}>{loading?"Signing in...":"Sign in"}</Btn>
+        <div style={{display:"flex",justifyContent:"space-between",marginTop:10}}>
+          <Link onClick={()=>{setStep(1);setPin("");setErr("");}}>Different number</Link>
+          <Link onClick={()=>setStep(3)}>Forgot PIN?</Link>
         </div>
-        {err&&<div style={{color:C.red,fontSize:13,textAlign:"center",marginBottom:12}}>{err}</div>}
-        {step===1&&<Card>
-          <Inp label="Phone Number" placeholder="0712 345 678" value={phone} onChange={e=>setPhone(e.target.value)}/>
-          <Btn full onClick={()=>{setErr("");setStep(2);}} disabled={!phone.trim()}>Continue</Btn>
-        </Card>}
-        {step===2&&<Card>
-          <div style={{color:C.muted,fontSize:13,marginBottom:14,textAlign:"center"}}>PIN for <span style={{color:C.text,fontWeight:600}}>{phone}</span></div>
-          <PinPad value={pin} onChange={setPin}/>
-          <Btn full onClick={login} disabled={pin.length<4||loading} style={{marginTop:8}}>{loading?"Signing in...":"Sign In"}</Btn>
-          <div style={{display:"flex",justifyContent:"space-between",marginTop:10}}>
-            <button onClick={()=>{setStep(1);setPin("");setErr("");}} style={{background:"none",border:"none",color:C.muted,fontSize:12,cursor:"pointer",padding:0,fontFamily:"inherit"}}>Different number</button>
-            <button onClick={()=>setStep(3)} style={{background:"none",border:"none",color:C.accent,fontSize:12,cursor:"pointer",padding:0,fontFamily:"inherit"}}>Forgot PIN?</button>
-          </div>
-        </Card>}
-        {step===3&&<ForgotPin onBack={()=>setStep(2)}/>}
-      </div>
-    </div>
+      </>}
+      {step===3&&<ForgotPin onBack={()=>setStep(2)}/>}
+    </AuthPage>
   );
 }
 
 // ── Forgot PIN ────────────────────────────────────────────────────────────────
 // There is no SMS yet, so the app has no safe way to reset a PIN itself.
 const ForgotPin=({onBack})=>(
-  <Card>
-    <div style={{color:C.text,fontWeight:700,fontSize:14,marginBottom:8}}>Contact Group Admin</div>
-    <div style={{color:C.textMid,fontSize:13,marginBottom:16,lineHeight:1.6}}>
-      PIN reset via SMS is coming soon. For now, contact your Glass Box group admin or the platform administrator to reset your PIN manually.
-    </div>
-    <Btn full onClick={onBack}>Back to Sign In</Btn>
-  </Card>
+  <>
+    <p style={{margin:"0 0 20px"}}>PIN reset via SMS is not ready yet. Ask your group admin, or whoever runs Glass Box, to reset your PIN for you.</p>
+    <Btn full onClick={onBack}>Back to sign in</Btn>
+  </>
 );
 
 // ── Panel Error Boundary ─────────────────────────────────────────────────────
@@ -374,10 +355,9 @@ class PanelErrorBoundary extends React.Component {
   render(){
     if(this.state.error){
       return(
-        <div style={{textAlign:"center",padding:32}}>
-          <div style={{color:"#dc2626",fontWeight:600,fontSize:14,marginBottom:8}}>Something went wrong</div>
-          <div style={{color:"#3d5166",fontSize:13,marginBottom:16}}>{this.state.error.message||"Unable to load this section."}</div>
-          <button onClick={()=>{this.setState({error:null});if(this.props.onBack)this.props.onBack();}} style={{background:"#2563eb",color:"#fff",border:"none",borderRadius:8,padding:"8px 16px",fontSize:13,fontWeight:600,cursor:"pointer"}}>Go Back</button>
+        <div>
+          <Err>This section could not be shown. {this.state.error.message}</Err>
+          <Btn variant="plain" onClick={()=>{this.setState({error:null});if(this.props.onBack)this.props.onBack();}}>Go back</Btn>
         </div>
       );
     }
@@ -389,13 +369,16 @@ class PanelErrorBoundary extends React.Component {
 // NAV
 // ─────────────────────────────────────────────────────────────────────────────
 function Nav({view,setView}) {
-  const items=[{id:"home",label:"Home"},{id:"groups",label:"Groups"},{id:"profile",label:"Profile"}];
-  const active=["home","groups","profile"].includes(view)?view:["group-detail","create-group"].includes(view)?"groups":"home";
+  const items=[
+    ["home","Home","M4 11l8-7 8 7v9h-5v-6H9v6H4z"],
+    ["groups","Groups","M9 11a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M16 4.5a3.3 3.3 0 010 6.300M17.500 14.300c2.400.700 4 2.800 4 5.700"],
+    ["profile","Profile","M12 12a4 4 0 100-8 4 4 0 000 8zM4.500 20.500c.600-3.800 3.700-6 7.500-6s6.900 2.200 7.500 6"],
+  ];
+  const active=view==="create-group"?"groups":view;
   return (
-    <nav style={{background:C.bg,borderBottom:`1px solid ${C.border}`,padding:"0 20px",display:"flex",alignItems:"center",position:"sticky",top:0,zIndex:200,height:50}}>
-      <div style={{color:C.text,fontWeight:900,fontSize:14,letterSpacing:"-.01em",marginRight:24}}>Glass Box</div>
-      <div style={{display:"flex",gap:0}}>
-        {items.map(it=><button key={it.id} onClick={()=>setView(it.id)} style={{background:"none",border:"none",padding:"13px 14px",fontSize:13,fontWeight:600,color:active===it.id?C.accent:C.muted,cursor:"pointer",borderBottom:active===it.id?`2px solid ${C.accent}`:"2px solid transparent",fontFamily:"inherit"}}>{it.label}</button>)}
+    <nav style={{position:"fixed",left:0,right:0,bottom:0,zIndex:200,background:C.bg,borderTop:`1px solid ${C.border}`,paddingBottom:"env(safe-area-inset-bottom,0px)"}}>
+      <div style={{display:"flex",maxWidth:480,margin:"0 auto"}}>
+        {items.map(([id,label,d])=><button key={id} aria-current={active===id?"page":undefined} onClick={()=>setView(id)} style={{flex:1,background:"none",border:"none",padding:"8px 0 9px",display:"flex",flexDirection:"column",alignItems:"center",gap:2,fontSize:13,fontWeight:600,color:active===id?C.accent:C.muted,cursor:"pointer"}}><Icon d={d}/>{label}</button>)}
       </div>
     </nav>
   );
@@ -448,40 +431,23 @@ function Home({user,setView,setSelectedGroup}) {
   if(loading) return <Spinner/>;
   return (
     <div>
-      <div style={{marginBottom:24}}>
-        <h2 style={{margin:"0 0 2px",color:C.text,fontSize:20,fontWeight:800}}>Good day, {user.name.split(" ")[0]}</h2>
-        <div style={{color:C.muted,fontSize:13}}>Your savings at a glance</div>
+      <div style={{background:C.accent,color:"#fff",margin:"0 -20px",padding:"22px 20px 24px"}}>
+        <div style={{fontSize:17}}>Good day, {user.name.split(" ")[0]}</div>
+        <div style={{marginTop:22,fontSize:15}}>You have put in</div>
+        <div style={{fontSize:36,fontWeight:700,lineHeight:1.15,letterSpacing:"-.01em",fontVariantNumeric:"tabular-nums"}}>{fmt(stats.contributed)}</div>
+        <div style={{marginTop:8,fontSize:15}}>and received {fmt(stats.received)}</div>
       </div>
-      <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:12,marginBottom:28}}>
-        <Card><div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".05em",textTransform:"uppercase",marginBottom:4}}>Groups</div><div style={{color:C.accent,fontSize:20,fontWeight:800}}>{myGroups.length}</div></Card>
-        <Card><div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".05em",textTransform:"uppercase",marginBottom:4}}>Contributed</div><div style={{color:C.green,fontSize:16,fontWeight:800}}>{fmt(stats.contributed)}</div></Card>
-        <Card><div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".05em",textTransform:"uppercase",marginBottom:4}}>Received</div><div style={{color:C.amber,fontSize:16,fontWeight:800}}>{fmt(stats.received)}</div></Card>
-      </div>
-      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
-        <div style={{color:C.muted,fontSize:12,fontWeight:600,letterSpacing:".05em",textTransform:"uppercase"}}>My Groups</div>
-        <Btn size="sm" variant="subtle" onClick={()=>setView("create-group")}>New Group</Btn>
-      </div>
-      {failed&&myGroups.length===0
-        ?<Card style={{textAlign:"center",padding:40}}><div style={{color:C.muted,fontSize:14,marginBottom:16}}>Your groups could not be loaded.</div><Btn onClick={loadData}>Try Again</Btn></Card>
-        :myGroups.length===0
-        ?<Card style={{textAlign:"center",padding:40}}><div style={{color:C.muted,fontSize:14,marginBottom:16}}>You are not in any groups yet.</div><Btn onClick={()=>setView("create-group")}>Create a Group</Btn></Card>
-        :myGroups.map(g=>(
-          <Card key={g.id} onClick={()=>{setSelectedGroup(g.id);setView("group-detail");}} style={{marginBottom:10,cursor:"pointer"}}>
-            <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:10}}>
-              <div>
-                <div style={{color:C.text,fontWeight:700,fontSize:15,marginBottom:3}}>{g.name}{g.is_example&&<ExampleBadge/>}</div>
-                <div style={{color:C.muted,fontSize:12}}>{g.payout_schedule}{g.cycle?` · Cycle ${g.cycle.number}`:""}</div>
-              </div>
-              <div style={{textAlign:"right"}}>
-                <div style={{color:g.status==="round-complete"?C.green:C.text,fontWeight:800,fontSize:16}}>{fmt(g.pool)}</div>
-                {g.status==="round-complete"&&<div style={{color:C.green,fontSize:11,marginTop:2}}>Round {g.round_number} complete</div>}
-                {g.status!=="round-complete"&&g.cycle&&<div style={{color:C.muted,fontSize:11,marginTop:2}}>{g.paidSlots.length}/{g.slots.length} paid</div>}
-              </div>
-            </div>
-            {g.cycle&&g.slots.length>0&&<div style={{height:4,background:C.surface,borderRadius:2,overflow:"hidden"}}><div style={{height:"100%",width:`${Math.round(g.paidSlots.length/g.slots.length*100)}%`,background:C.green,borderRadius:2}}/></div>}
-          </Card>
-        ))
-      }
+      <Section title="My groups" action={<Link onClick={()=>setView("create-group")}>New group</Link>}>
+        {failed&&myGroups.length===0
+          ?<><Empty>Your groups could not be loaded.</Empty><Btn onClick={loadData}>Try again</Btn></>
+          :myGroups.length===0
+          ?<><Empty>You are not in any groups yet.</Empty><Btn onClick={()=>setView("create-group")}>Create a group</Btn></>
+          :myGroups.map(g=>(
+            <Row key={g.id} onClick={()=>{setSelectedGroup(g.id);setView("group-detail");}} title={g.name} value={fmt(g.pool)} note="in the pool"
+              sub={g.status==="round-complete"?`Round ${g.round_number} complete`:g.cycle?`Cycle ${g.cycle.number}, ${g.paidSlots.length} of ${g.slots.length} paid`:g.payout_schedule}/>
+          ))
+        }
+      </Section>
     </div>
   );
 }
@@ -507,37 +473,26 @@ function GroupBrowser({user,setView,setSelectedGroup}) {
 
   const filtered = groups.filter(g=>g.name.toLowerCase().includes(search.toLowerCase()));
   if(loading) return <Spinner/>;
+  const mine = filtered.filter(g=>g.is_admin||myGroupIds.includes(g.id));
+  const others = filtered.filter(g=>!mine.includes(g));
+  const list = groups=>groups.map(g=>(
+    <Row key={g.id} title={g.name} onClick={mine.includes(g)?()=>{setSelectedGroup(g.id);setView("group-detail");}:undefined}
+      value={fmt(g.contribution_amount)} note={g.payout_schedule==="weekly"?"every week":"every month"}
+      sub={<>{g.member_count} member{g.member_count===1?"":"s"}, admin {g.is_admin?"is you":g.admin_name}{g.description&&<><br/>{g.description}</>}</>}/>
+  ));
+  const joinable = others.filter(g=>!g.is_example), samples = others.filter(g=>g.is_example);
   return (
-    <div>
+    <div style={{paddingTop:24}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:18}}>
-        <h2 style={{margin:0,color:C.text,fontSize:20,fontWeight:800}}>Groups</h2>
-        <Btn size="sm" variant="subtle" onClick={()=>setView("create-group")}>New Group</Btn>
+        <Title>Groups</Title>
+        <Btn size="sm" onClick={()=>setView("create-group")}>New group</Btn>
       </div>
-      <Inp placeholder="Search groups..." value={search} onChange={e=>setSearch(e.target.value)}/>
-      {failed&&<Card style={{textAlign:"center",padding:40}}><div style={{color:C.muted,fontSize:14,marginBottom:16}}>Groups could not be loaded.</div><Btn onClick={load}>Try Again</Btn></Card>}
-      {filtered.map(g=>{
-        const isMine = g.is_admin;
-        const isMember = !isMine && myGroupIds.includes(g.id);
-        return (
-          <Card key={g.id} onClick={(isMine||isMember)?()=>{setSelectedGroup(g.id);setView("group-detail");}:null} style={{marginBottom:10,cursor:(isMine||isMember)?"pointer":"default"}}>
-            <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
-              <div style={{flex:1}}>
-                <div style={{color:C.text,fontWeight:700,fontSize:15,marginBottom:3}}>{g.name}{g.is_example&&<ExampleBadge/>}</div>
-                <div style={{color:C.muted,fontSize:12}}>Admin: {g.admin_name} · {g.member_count} members</div>
-                <div style={{color:C.muted,fontSize:12,marginTop:1}}>{fmt(g.contribution_amount)}/cycle · {g.payout_schedule}</div>
-                {g.description&&<div style={{color:C.muted,fontSize:13,marginTop:4}}>{g.description}</div>}
-                {g.is_example
-                  ?<div style={{color:C.purple,fontSize:11,marginTop:6}}>Made up to show what an active group looks like. Nobody can join it.</div>
-                  :!isMine&&!isMember&&<div style={{color:C.muted,fontSize:11,marginTop:6,fontStyle:"italic"}}>Contact the admin to join</div>}
-              </div>
-              <div style={{textAlign:"right",flexShrink:0,marginLeft:16}}>
-                {isMember&&!isMine&&<div style={{color:C.green,fontSize:11,marginTop:2}}>Member</div>}
-                {isMine&&<div style={{color:C.amber,fontSize:11,marginTop:2}}>Admin</div>}
-              </div>
-            </div>
-          </Card>
-        );
-      })}
+      <Inp aria-label="Search groups" placeholder="Search groups..." value={search} onChange={e=>setSearch(e.target.value)}/>
+      {failed&&<><Empty>Groups could not be loaded.</Empty><Btn onClick={load}>Try again</Btn></>}
+      {!failed&&!filtered.length&&<Empty>No groups found.</Empty>}
+      {mine.length>0&&<Section title="My groups" first>{list(mine)}</Section>}
+      {joinable.length>0&&<Section title="Other groups" first={!mine.length}><div style={small}>To join one, ask its admin to add you.</div>{list(joinable)}</Section>}
+      {samples.length>0&&<Section title="What a group looks like" first={!mine.length&&!joinable.length}><div style={small}>Samples to look at, not groups you can join.</div>{list(samples)}</Section>}
     </div>
   );
 }
@@ -580,34 +535,20 @@ function CreateGroup({user,setView,onGroupCreated,onUserUpdate}) {
   setLoading(false);
      }
 
+  const top=title=><><Back onClick={()=>setView("groups")}/><div style={{margin:"10px 0 20px"}}><Title>{title}</Title></div></>;
   if(emailStep) return(
-    <div>
-      <div style={{display:"flex",alignItems:"center",gap:12,marginBottom:22}}>
-        <Btn variant="ghost" size="sm" onClick={()=>setView("groups")}>← Back</Btn>
-        <h2 style={{margin:0,color:C.text,fontSize:18,fontWeight:800}}>Create Group</h2>
-      </div>
-      <Card>
-        <div style={{color:C.text,fontWeight:700,fontSize:15,marginBottom:6}}>Verify your email first</div>
-        <div style={{color:C.muted,fontSize:13,marginBottom:18,lineHeight:1.6}}>Group admins need a verified email address. This is how we contact you if there are issues with your group and how members can reach you.</div>
-                {!emailSent?(
-          <div>
-            {emailErr&&<div style={{color:C.red,fontSize:13,marginBottom:10}}>{emailErr}</div>}
-            <Inp label="Your email address" placeholder="amina@example.com" value={email} onChange={e=>setEmail(e.target.value)}/>
-            <Btn full onClick={sendVerification} disabled={loading||!email.trim()}>{loading?"Sending...":"Send Verification Code"}</Btn>
-          </div>
-        ):(
-          <div>
-            <div style={{background:C.greenSoft,border:`1px solid ${C.green}33`,borderRadius:8,padding:"12px 14px",marginBottom:16}}>
-              <div style={{color:C.green,fontWeight:600,fontSize:13,marginBottom:3}}>Code sent</div>
-              <div style={{color:C.textMid,fontSize:12}}>Enter the 6-digit code sent to {email}</div>
-            </div>
-            {emailErr&&<div style={{color:C.red,fontSize:13,marginBottom:10}}>{emailErr}</div>}
-            <Inp label="6-digit code" placeholder="123456" value={otp} onChange={e=>setOtp(e.target.value)} style={{letterSpacing:"0.3em",fontSize:20,textAlign:"center"}}/>
-            <Btn full onClick={verifyOtp} disabled={loading||otp.length<6}>{loading?"Verifying...":"Verify Email"}</Btn>
-            <button onClick={()=>{setEmailSent(false);setOtp("");setEmailErr("");}} style={{background:"none",border:"none",color:C.muted,fontSize:12,cursor:"pointer",marginTop:10,display:"block",width:"100%",textAlign:"center",fontFamily:"inherit"}}>Use a different email</button>
-          </div>
-        )}
-      </Card>
+    <div style={{paddingTop:10}}>
+      {top("First, confirm your email")}
+      <p style={{margin:"0 0 20px"}}>Every group admin needs one, so we can reach you if something goes wrong with your group.</p>
+      {emailErr&&<Err>{emailErr}</Err>}
+      {!emailSent?<>
+        <Inp label="Email address" type="email" placeholder="amina@example.com" value={email} onChange={e=>setEmail(e.target.value)}/>
+        <Btn full onClick={sendVerification} disabled={loading||!email.trim()}>{loading?"Sending...":"Send code"}</Btn>
+      </>:<>
+        <Inp label={`Enter the 6-digit code sent to ${email}`} inputMode="numeric" placeholder="123456" value={otp} onChange={e=>setOtp(e.target.value)} style={{fontSize:22}}/>
+        <Btn full onClick={verifyOtp} disabled={loading||otp.length<6}>{loading?"Checking...":"Confirm email"}</Btn>
+        <Link onClick={()=>{setEmailSent(false);setOtp("");setEmailErr("");}} style={{marginTop:8}}>Use a different email</Link>
+      </>}
     </div>
   );
 
@@ -625,32 +566,27 @@ function CreateGroup({user,setView,onGroupCreated,onUserUpdate}) {
   }
 
   return (
-    <div>
-      <div style={{display:"flex",alignItems:"center",gap:12,marginBottom:22}}>
-        <Btn variant="ghost" size="sm" onClick={()=>setView("groups")}>← Back</Btn>
-        <h2 style={{margin:0,color:C.text,fontSize:18,fontWeight:800}}>Create Group</h2>
-      </div>
-      <Card>
-        <Inp label="Group Name" placeholder="e.g. Mama Pima Vikoba" value={form.name} onChange={set("name")}/>
-        <Inp label="Contribution Amount (TZS)" type="number" placeholder="50000" value={form.contributionAmount} onChange={set("contributionAmount")}/>
-        <Sel label="Payout Schedule" value={form.payoutSchedule} onChange={set("payoutSchedule")}><option value="weekly">Weekly</option><option value="monthly">Monthly</option></Sel>
-        <Sel label="Release Percentage" value={form.payoutPercent} onChange={set("payoutPercent")}>
-          <option value="25">25% — 4 releases (maximum accountability)</option>
-          <option value="50">50% — 2 releases</option>
-          <option value="100">100% — full trust</option>
-        </Sel>
-        <Sel label="Loan Interest Rate" value={form.interestRate} onChange={set("interestRate")}>
-          <option value="0">0% — no interest</option>
-          <option value="5">5%</option><option value="10">10%</option><option value="15">15%</option><option value="20">20%</option>
-        </Sel>
-        <Sel label="Maximum Loan Amount" value={form.maxLoanMultiplier} onChange={set("maxLoanMultiplier")}>
-          <option value="1">1× contribution</option><option value="2">2× contribution</option>
-          <option value="3">3× contribution</option><option value="5">5× contribution</option>
-          <option value="0">No limit</option>
-        </Sel>
-        <Inp label="Description (optional)" placeholder="Purpose of this group" value={form.description} onChange={set("description")}/>
-        <Btn full onClick={create} disabled={!form.name||!(Number(form.contributionAmount)>0)||loading}>{loading?"Creating...":"Create Group"}</Btn>
-      </Card>
+    <div style={{paddingTop:10}}>
+      {top("New group")}
+      <Inp label="Group name" placeholder="e.g. Mama Pima Vikoba" value={form.name} onChange={set("name")}/>
+      <Inp label="Each member pays (TZS)" type="number" placeholder="50000" value={form.contributionAmount} onChange={set("contributionAmount")}/>
+      <Sel label="How often" value={form.payoutSchedule} onChange={set("payoutSchedule")}><option value="weekly">Every week</option><option value="monthly">Every month</option></Sel>
+      <Sel label="How a payout is released" value={form.payoutPercent} onChange={set("payoutPercent")}>
+        <option value="25">25% at a time, in 4 parts</option>
+        <option value="50">50% at a time, in 2 parts</option>
+        <option value="100">All at once</option>
+      </Sel>
+      <Sel label="Interest on loans" value={form.interestRate} onChange={set("interestRate")}>
+        <option value="0">No interest</option>
+        <option value="5">5%</option><option value="10">10%</option><option value="15">15%</option><option value="20">20%</option>
+      </Sel>
+      <Sel label="Largest loan" value={form.maxLoanMultiplier} onChange={set("maxLoanMultiplier")}>
+        <option value="1">1 contribution</option><option value="2">2 contributions</option>
+        <option value="3">3 contributions</option><option value="5">5 contributions</option>
+        <option value="0">No limit</option>
+      </Sel>
+      <Inp label="Description (optional)" placeholder="What the group is for" value={form.description} onChange={set("description")}/>
+      <Btn full onClick={create} disabled={!form.name||!(Number(form.contributionAmount)>0)||loading}>{loading?"Creating...":"Create group"}</Btn>
     </div>
   );
 }
@@ -658,6 +594,7 @@ function CreateGroup({user,setView,onGroupCreated,onUserUpdate}) {
 // ─────────────────────────────────────────────────────────────────────────────
 // GROUP DETAIL — WhatsApp style with live data
 // ─────────────────────────────────────────────────────────────────────────────
+const PANEL_TITLES={details:"Group details","my-status":"My status",members:"Members",transactions:"Transactions",loans:"Loans",votes:"Votes",audit:"Audit log",settings:"Group settings"};
 function GroupDetail({user,groupId,setView}) {
   const [group,setGroup]=useState(null);
   const [members,setMembers]=useState([]);
@@ -743,9 +680,9 @@ function GroupDetail({user,groupId,setView}) {
 
   if(loading) return <Spinner/>;
   if(!group) return (
-    <div style={{textAlign:"center",padding:48}}>
-      <div style={{color:C.text,fontWeight:600,fontSize:14,marginBottom:16}}>This group could not be loaded.</div>
-      <div style={{display:"flex",gap:10,justifyContent:"center"}}><Btn onClick={loadAll}>Try Again</Btn><Btn variant="ghost" onClick={()=>setView("groups")}>Back to Groups</Btn></div>
+    <div style={{padding:"32px 20px"}}>
+      <div style={{fontWeight:600,marginBottom:16}}>This group could not be loaded.</div>
+      <div style={{display:"flex",gap:10}}><Btn onClick={loadAll}>Try again</Btn><Btn variant="plain" onClick={()=>setView("groups")}>Back to groups</Btn></div>
     </div>
   );
 
@@ -794,22 +731,22 @@ function GroupDetail({user,groupId,setView}) {
   // Panel view
   if(panel){
     return (
-      <div style={{maxWidth:680,margin:"0 auto",padding:"0 0 24px"}}>
-        <div style={{background:C.card,borderBottom:`1px solid ${C.border}`,padding:"12px 16px",display:"flex",alignItems:"center",gap:12,position:"sticky",top:0,zIndex:100}}>
-          <button onClick={()=>setPanel(null)} style={{background:"none",border:"none",color:C.muted,cursor:"pointer",fontSize:18,padding:0,lineHeight:1}}>←</button>
-          <div style={{color:C.text,fontWeight:700,fontSize:15}}>{group.name}</div>
+      <div style={{paddingBottom:32}}>
+        <div style={{background:C.bg,borderBottom:`1px solid ${C.border}`,padding:"4px 20px",display:"flex",alignItems:"center",position:"sticky",top:0,zIndex:100}}>
+          <Back onClick={()=>setPanel(null)}/>
+          <div style={{fontWeight:700,fontSize:17}}>{PANEL_TITLES[panel]||group.name}</div>
         </div>
-        <div style={{padding:"20px 16px"}}>
+        <div style={{padding:"16px 20px"}}>
           <PanelErrorBoundary onBack={()=>setPanel(null)}>
             {panel==="menu"&&<MenuPanel isAdmin={isAdmin} setPanel={setPanel} groupId={groupId} setView={setView}/>}
             {panel==="details"&&<DetailsPanel group={group} activeCycle={activeCycle} cycleSlots={cycleSlots} heldTranches={heldTranches} pool={pool} isAdmin={isAdmin} activeMembers={activeMembers} onStartNewRound={queue=>act("start_round",{p_group_id:groupId,p_queue:queue.map(m=>m.id)})}/>}
-            {panel==="my-status"&&<MyStatusPanel group={group} activeCycle={activeCycle} cycleSlots={cycleSlots} contributions={contributions} tranches={tranches} loans={loans} votes={votes} user={user} members={members} served={served}/>}
+            {panel==="my-status"&&<MyStatusPanel group={group} activeCycle={activeCycle} cycleSlots={cycleSlots} contributions={contributions} tranches={tranches} loans={loans} user={user} members={members} served={served}/>}
             {panel==="members"&&<MembersPanel members={members} activeMembers={activeMembers} group={group} user={user} votes={votes} isAdmin={isAdmin} act={act}/>}
             {panel==="transactions"&&<TransactionsPanel contributions={contributions}/>}
             {panel==="loans"&&<LoansPanel loans={loans} votes={votes} members={activeMembers} user={user} isAdmin={isAdmin} act={act} onRepay={loan=>{setPanel(null);setRepayLoan(loan);setModal("payment");}}/>}
             {panel==="votes"&&<VotesPanel votes={votes} members={activeMembers} user={user} isAdmin={isAdmin} act={act}/>}
             {panel==="audit"&&<AuditPanel groupId={groupId}/>}
-            {panel==="settings"&&<GroupSettingsPanel group={group} contributions={contributions} act={act} setPanel={setPanel}/>}
+            {panel==="settings"&&<GroupSettingsPanel group={group} contributions={contributions} act={act}/>}
           </PanelErrorBoundary>
         </div>
       </div>
@@ -817,73 +754,44 @@ function GroupDetail({user,groupId,setView}) {
   }
 
   return (
-    <div style={{display:"flex",flexDirection:"column",height:"100vh"}}>
+    <div className="screen" style={{display:"flex",flexDirection:"column"}}>
       {/* Header */}
-      <div style={{background:C.card,borderBottom:`1px solid ${C.border}`,padding:"10px 14px",display:"flex",alignItems:"center",gap:10,flexShrink:0}}>
-        <button onClick={()=>setView("groups")} style={{background:"none",border:"none",color:C.muted,cursor:"pointer",fontSize:18,padding:0,lineHeight:1}}>←</button>
-        <div onClick={()=>setPanel("details")} style={{flex:1,cursor:"pointer"}}>
-          <div style={{color:C.text,fontWeight:700,fontSize:15}}>{group.name}{group.is_example&&<ExampleBadge/>}</div>
-          <div style={{color:C.muted,fontSize:12,marginTop:1}}>
-            {activeMembers.length} members
-            {activeCycle?` · Cycle ${activeCycle.number} · ${paidSlots.length}/${cycleSlots.length} paid`:""}
-            {activeCycle?.end_date?` · ${dueLabel(activeCycle.end_date)}`:""}
+      <div style={{background:C.bg,borderBottom:`1px solid ${C.border}`,padding:"8px 8px 8px 14px",display:"flex",alignItems:"center",flexShrink:0}}>
+        <Back onClick={()=>setView("groups")}/>
+        <div onClick={()=>setPanel("details")} style={{flex:1,minWidth:0,cursor:"pointer"}}>
+          <div style={{fontWeight:700,fontSize:17,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{group.name}</div>
+          <div style={{...small,fontSize:13}}>
+            {group.status==="round-complete"?`Round ${group.round_number} complete`:activeCycle?`Cycle ${activeCycle.number}${activeCycle.end_date?`, ${dueLabel(activeCycle.end_date)}`:""}`:`${activeMembers.length} members`}
           </div>
         </div>
-        <div onClick={()=>setPanel("details")} style={{background:group.status==="round-complete"?C.greenSoft:C.accentSoft,border:`1px solid ${group.status==="round-complete"?C.green+"44":"rgba(37,99,235,.25)"}`,borderRadius:8,padding:"6px 12px",cursor:"pointer",textAlign:"right",flexShrink:0}}>
-          <div style={{color:group.status==="round-complete"?C.green:C.accent,fontWeight:800,fontSize:15}}>{fmt(pool)}</div>
-          <div style={{color:C.muted,fontSize:10}}>{group.status==="round-complete"?"settled":"pool"}</div>
+        <div onClick={()=>setPanel("details")} style={{cursor:"pointer",textAlign:"right",flexShrink:0,marginLeft:12}}>
+          <div style={{...money,fontWeight:700}}>{fmt(pool)}</div>
+          <div style={{...small,fontSize:13}}>in the pool</div>
         </div>
-        <button onClick={()=>setPanel("menu")} style={{background:"none",border:"none",color:C.muted,cursor:"pointer",fontSize:22,padding:"0 0 0 4px",lineHeight:1}}>⋮</button>
+        <button aria-label="Group menu" onClick={()=>setPanel("menu")} style={{background:"none",border:"none",color:C.text,cursor:"pointer",padding:10,display:"flex"}}><Icon d="M12 5.500v.010M12 12v.010M12 18.500v.010"/></button>
       </div>
 
-      {/* Alerts */}
-      {group.status==="round-complete"&&(
-        <div style={{background:C.green+"12",borderBottom:`1px solid ${C.green}22`,padding:"7px 16px",display:"flex",alignItems:"center",justifyContent:"space-between",flexShrink:0}}>
-          <span style={{color:C.green,fontSize:12,fontWeight:600}}>Round {group.round_number} complete — discuss next round in chat</span>
-          <button onClick={()=>setPanel("details")} style={{background:"none",border:"none",color:C.green,fontSize:11,cursor:"pointer",fontWeight:600}}>Details</button>
-        </div>
-      )}
-      {group.status!=="round-complete"&&activeCycle&&cycleSlots.length>0&&paidSlots.length<cycleSlots.length&&(
-        <div style={{background:C.amber+"12",borderBottom:`1px solid ${C.amber}22`,padding:"7px 16px",display:"flex",alignItems:"center",justifyContent:"space-between",flexShrink:0}}>
-          <span style={{color:C.amber,fontSize:12,fontWeight:600}}>{cycleSlots.length-paidSlots.length} member{cycleSlots.length-paidSlots.length!==1?"s":""} yet to contribute</span>
-          <button onClick={()=>setPanel("details")} style={{background:"none",border:"none",color:C.amber,fontSize:11,cursor:"pointer",fontWeight:600}}>View</button>
+      {/* What needs attention */}
+      {(group.status==="round-complete"||(activeCycle&&paidSlots.length<cycleSlots.length))&&(
+        <div style={{borderBottom:`1px solid ${C.border}`,padding:"2px 16px 2px 20px",display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,flexShrink:0,fontSize:15}}>
+          <span>{group.status==="round-complete"?"Agree on the next round here in the chat.":`${cycleSlots.length-paidSlots.length} of ${cycleSlots.length} have not paid yet`}</span>
+          <Link onClick={()=>setPanel("details")}>{group.status==="round-complete"?"Details":"See who"}</Link>
         </div>
       )}
 
       {/* Chat */}
-      <div style={{flex:1,overflowY:"auto",padding:"12px 16px",display:"flex",flexDirection:"column",gap:6}}>
-        {hasMoreMsgs&&(
-          <div style={{textAlign:"center",margin:"8px 0 12px"}}>
-            <button onClick={loadEarlierMessages} disabled={loadingMore} style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:20,padding:"6px 16px",color:C.textMid,fontSize:12,cursor:loadingMore?"not-allowed":"pointer",fontFamily:"inherit"}}>
-              {loadingMore?"Loading...":"Load earlier messages"}
-            </button>
-          </div>
-        )}
-        {messages.length===0&&<div style={{textAlign:"center",color:C.muted,fontSize:13,margin:"auto"}}>Group created. Start the conversation.</div>}
-        {messages.map(m=>{
-          if(m.system){
-            // Classify system message weight
-            const txt=m.text.toLowerCase();
-            const isCritical=txt.includes("round")||txt.includes("payout")||txt.includes("loan approved")||txt.includes("loan rejected")||txt.includes("removed")||txt.includes("settled")||txt.includes("forfeited")||txt.includes("tranche");
-            const isWarning=txt.includes("did not contribute")||txt.includes("overdue")||txt.includes("closing cycle")||txt.includes("yet to contribute");
-            const borderCol=isCritical?C.accent+"55":isWarning?C.amber+"44":C.border;
-            const textCol=isCritical?C.accent:isWarning?C.amber:C.textMid;
-            const bgCol=isCritical?C.accentSoft:isWarning?C.amberSoft:C.surface;
-            return(
-              <div key={m.id} style={{textAlign:"center",margin:"8px 0"}}>
-                <span style={{background:bgCol,border:`1px solid ${borderCol}`,borderRadius:8,padding:"6px 14px",color:textCol,fontSize:12,display:"inline-block",maxWidth:"88%",lineHeight:1.5,whiteSpace:"pre-line",fontWeight:isCritical||isWarning?600:400}}>{m.text}</span>
-              </div>
-            );
-          }
+      <div style={{flex:1,overflowY:"auto",padding:"14px 16px",background:C.surface,display:"flex",flexDirection:"column"}}>
+        {hasMoreMsgs&&<Link onClick={loadEarlierMessages} disabled={loadingMore} style={{alignSelf:"center"}}>{loadingMore?"Loading...":"Load earlier messages"}</Link>}
+        {messages.length===0&&<div style={{color:C.muted,margin:"auto"}}>No messages yet. Say hello.</div>}
+        {messages.map((m,i)=>{
+          if(m.system)return <div key={m.id} style={{...small,textAlign:"center",padding:"8px 14px",whiteSpace:"pre-line"}}>{m.text}</div>;
           const isMe=m.user_id===user.id;
+          const follows=i>0&&!messages[i-1].system&&messages[i-1].user_id===m.user_id;
           return(
-            <div key={m.id} style={{display:"flex",flexDirection:isMe?"row-reverse":"row",gap:8,alignItems:"flex-end"}}>
-              <div style={{width:26,height:26,borderRadius:"50%",background:isMe?C.accentSoft:C.surface,border:`1px solid ${C.border}`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:10,color:isMe?C.accent:C.muted,fontWeight:700,flexShrink:0}}>{m.user_name.charAt(0).toUpperCase()}</div>
-              <div style={{maxWidth:"68%"}}>
-                {!isMe&&<div style={{color:C.muted,fontSize:11,marginBottom:2,fontWeight:600}}>{m.user_name}</div>}
-                <div style={{background:isMe?C.accent:C.card,border:isMe?"none":`1px solid ${C.border}`,color:isMe?"#fff":C.text,borderRadius:isMe?"12px 12px 3px 12px":"12px 12px 12px 3px",padding:"8px 12px",fontSize:14,lineHeight:1.4}}>{m.text}</div>
-                <div style={{color:C.muted,fontSize:10,marginTop:2,textAlign:isMe?"right":"left"}}>{fmtT(m.created_at)}</div>
-              </div>
+            <div key={m.id} style={{alignSelf:isMe?"flex-end":"flex-start",maxWidth:"80%",marginTop:follows?3:10,background:isMe?C.mine:C.bg,borderRadius:10,padding:"8px 12px"}}>
+              {!isMe&&!follows&&<div style={{fontSize:14,fontWeight:700}}>{m.user_name}</div>}
+              <span style={{overflowWrap:"anywhere",whiteSpace:"pre-line"}}>{m.text}</span>
+              <span style={{float:"right",color:C.muted,fontSize:12,margin:"7px 0 0 12px"}}>{fmtT(m.created_at)}</span>
             </div>
           );
         })}
@@ -891,28 +799,20 @@ function GroupDetail({user,groupId,setView}) {
       </div>
 
       {/* Input */}
-      <div style={{borderTop:`1px solid ${C.border}`,padding:"10px 14px",display:"flex",gap:10,flexShrink:0,background:C.bg}}>
-        {isAdmin&&group.status!=="round-complete"&&<button onClick={()=>setActionSheet(true)} style={{width:36,height:36,borderRadius:"50%",background:C.accentSoft,border:`1px solid rgba(37,99,235,.25)`,color:C.accent,fontSize:20,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>+</button>}
-        {!isAdmin&&isMember&&group.status!=="round-complete"&&<button onClick={()=>setModal("loan-request")} title="Request a loan" style={{width:36,height:36,borderRadius:"50%",background:C.surface,border:`1px solid ${C.border}`,color:C.textMid,fontSize:15,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>↑</button>}
+      <div style={{borderTop:`1px solid ${C.border}`,padding:"8px 12px",display:"flex",gap:8,alignItems:"center",flexShrink:0,background:C.bg}}>
+        {group.status!=="round-complete"&&(isAdmin||isMember)&&<button aria-label={isAdmin?"Admin actions":"Request a loan"} title={isAdmin?"Admin actions":"Request a loan"} onClick={()=>isAdmin?setActionSheet(true):setModal("loan-request")} style={{width:44,height:48,background:"none",border:"none",color:C.accent,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}><Icon d="M12 5v14M5 12h14"/></button>}
         {canChat
-          ?<><input value={text} onChange={e=>setText(e.target.value)} onKeyDown={e=>e.key==="Enter"&&sendMessage()} placeholder="Message..." style={{flex:1,minWidth:0,background:C.surface,border:`1px solid ${C.border}`,borderRadius:20,padding:"9px 14px",color:C.text,fontSize:14,outline:"none",fontFamily:"inherit"}}/><Btn onClick={sendMessage} disabled={!text.trim()}>Send</Btn></>
-          :<div style={{flex:1,color:C.muted,fontSize:13,display:"flex",alignItems:"center"}}>Members only</div>
+          ?<><input value={text} onChange={e=>setText(e.target.value)} onKeyDown={e=>e.key==="Enter"&&sendMessage()} placeholder="Message..." style={{...field,flex:1,minWidth:0,width:"auto"}}/><Btn onClick={sendMessage} disabled={!text.trim()} style={{padding:"0 16px"}}>Send</Btn></>
+          :<div style={{flex:1,color:C.muted}}>Only members can write here.</div>
         }
       </div>
 
       {/* Action sheet */}
       {actionSheet&&(
-        <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.6)",zIndex:500,display:"flex",alignItems:"flex-end",justifyContent:"center"}} onClick={()=>setActionSheet(false)}>
-          <div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:"16px 16px 0 0",padding:20,width:"100%",maxWidth:480}} onClick={e=>e.stopPropagation()}>
-            <div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".06em",textTransform:"uppercase",marginBottom:14}}>Admin Actions</div>
-            {[
-              ["Record Payment",()=>{setActionSheet(false);setModal("payment");},"primary"],
-              ["Add Member",()=>{setActionSheet(false);setModal("add-member");},"ghost"],
-              ["Request Loan",()=>{setActionSheet(false);setModal("loan-request");},"ghost"],
-              ["Create Vote",()=>{setActionSheet(false);setModal("vote");},"ghost"],
-              activeCycle?["Close Cycle",()=>{setActionSheet(false);setModal("close-cycle");},"ghost"]:null,
-            ].filter(Boolean).map(([label,action,variant])=>(
-              <button key={label} onClick={action} style={{display:"block",width:"100%",padding:"13px 16px",marginBottom:8,background:variant==="primary"?C.accent:"transparent",border:`1px solid ${variant==="primary"?"transparent":C.border}`,borderRadius:10,color:variant==="primary"?"#fff":C.text,fontSize:14,fontWeight:600,cursor:"pointer",textAlign:"left",fontFamily:"inherit"}}>{label}</button>
+        <div style={{position:"fixed",inset:0,background:"rgba(20,32,27,.5)",zIndex:500,display:"flex",alignItems:"flex-end",justifyContent:"center"}} onClick={()=>setActionSheet(false)}>
+          <div style={{background:C.bg,borderRadius:"12px 12px 0 0",padding:"8px 20px calc(16px + env(safe-area-inset-bottom,0px))",width:"100%",maxWidth:480}} onClick={e=>e.stopPropagation()}>
+            {[["Record payment","payment"],["Add member","add-member"],["Request loan","loan-request"],["Create vote","vote"],...(activeCycle?[["Close cycle","close-cycle"]]:[])].map(([label,id],i)=>(
+              <button key={id} onClick={()=>{setActionSheet(false);setModal(id);}} style={{display:"block",width:"100%",padding:"15px 0",background:"none",border:"none",borderTop:i?`1px solid ${C.border}`:"none",color:C.text,fontSize:17,fontWeight:600,cursor:"pointer",textAlign:"left"}}>{label}</button>
             ))}
           </div>
         </div>
@@ -939,89 +839,49 @@ function MenuPanel({isAdmin,setPanel,groupId,setView}) {
   }
   return (
     <div>
-      {[
-        ["Group Details","details"],
-        ["My Status","my-status"],
-        ["Members","members"],
-        ["Transactions","transactions"],
-        ["Loans","loans"],
-        ["Votes","votes"],
-        ["Audit Log","audit"],
-        ...(isAdmin?[["Group Settings","settings"]]:[]),
-      ].map(([label,id])=>(
-        <button key={id} onClick={()=>setPanel(id)} style={{display:"flex",justifyContent:"space-between",alignItems:"center",width:"100%",padding:"14px 0",background:"none",border:"none",borderBottom:`1px solid ${C.border}`,color:C.text,fontSize:14,cursor:"pointer",fontFamily:"inherit"}}>
-          {label}<span style={{color:C.muted}}>›</span>
+      {["details","my-status","members","transactions","loans","votes","audit",...(isAdmin?["settings"]:[])].map(id=>(
+        <button key={id} onClick={()=>setPanel(id)} style={{display:"flex",justifyContent:"space-between",alignItems:"center",width:"100%",padding:"15px 0",background:"none",border:"none",borderBottom:`1px solid ${C.border}`,color:C.text,fontSize:17,fontWeight:500,cursor:"pointer"}}>
+          {PANEL_TITLES[id]}<span style={{color:C.muted,display:"flex"}}><Icon d="M9 6l6 6-6 6"/></span>
         </button>
       ))}
-      {isAdmin&&<div style={{marginTop:24}}>{!deleteConfirm?<button onClick={()=>setDeleteConfirm(true)} style={{background:"none",border:"none",color:C.red,fontSize:13,cursor:"pointer",fontFamily:"inherit",padding:0}}>Delete Group</button>:<div style={{display:"flex",gap:10,alignItems:"center"}}><span style={{color:C.textMid,fontSize:13}}>This cannot be undone.</span><Btn size="sm" variant="danger" onClick={deleteGroup}>Confirm</Btn><Btn size="sm" variant="ghost" onClick={()=>setDeleteConfirm(false)}>Cancel</Btn></div>}</div>}
+      {isAdmin&&<div style={{marginTop:24}}>{!deleteConfirm?<Link color={C.red} onClick={()=>setDeleteConfirm(true)}>Delete group</Link>:<><div style={{marginBottom:12}}>This deletes the group and all its records for every member. It cannot be undone.</div><div style={{display:"flex",gap:10}}><Btn variant="danger" onClick={deleteGroup}>Delete group for good</Btn><Btn variant="plain" onClick={()=>setDeleteConfirm(false)}>Cancel</Btn></div></>}</div>}
     </div>
   );
 }
 
+const SLOT_STATUS={paid:"Paid",pending:"Not paid yet",overdue:"Overdue","auto-deducted":"Deducted"};
 function DetailsPanel({group,activeCycle,cycleSlots,heldTranches,pool,isAdmin,activeMembers,onStartNewRound}) {
   const [showNewRound,setShowNewRound]=useState(false);
   const isRoundComplete=group.status==="round-complete";
   const paidSlots=cycleSlots.filter(s=>s.status==="paid");
+  if(isRoundComplete)return(
+    <div>
+      <Note>Round {group.round_number} is complete. Everyone has received their payout and nothing is held back.</Note>
+      {isAdmin&&<Btn full onClick={()=>setShowNewRound(true)}>Start new round</Btn>}
+      <Section title="What each member put in and received">
+        {activeMembers.map(m=><Row key={m.id} title={m.name} value={`${fmt(m.total_contributed)} in`} note={`${fmt(m.total_received)} out`}/>)}
+      </Section>
+      {showNewRound&&<NewRoundModal group={group} members={activeMembers} onConfirm={async queue=>{await onStartNewRound(queue);setShowNewRound(false);}} onClose={()=>setShowNewRound(false)}/>}
+    </div>
+  );
   return (
     <div>
-      {isRoundComplete?(
-        <div>
-          <div style={{background:"linear-gradient(135deg,#071a0e,#051510)",border:`1px solid ${C.green}33`,borderRadius:12,padding:20,marginBottom:16}}>
-            <div style={{color:C.green,fontSize:11,fontWeight:700,letterSpacing:".07em",textTransform:"uppercase",marginBottom:8}}>Round {group.round_number} Complete</div>
-            <div style={{color:C.muted,fontSize:13,marginBottom:16,lineHeight:1.5}}>All members have received their payouts. All tranches have been settled.</div>
-            {isAdmin&&<Btn variant="success" onClick={()=>setShowNewRound(true)}>Start New Round</Btn>}
-          </div>
-          <div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".05em",textTransform:"uppercase",marginBottom:10}}>Member Summary</div>
-          {activeMembers.map(m=>(
-            <div key={m.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"9px 0",borderBottom:`1px solid ${C.border}`}}>
-              <div style={{color:C.text,fontSize:13,fontWeight:600}}>{m.name}</div>
-              <div style={{display:"flex",gap:20}}>
-                <div style={{textAlign:"right"}}><div style={{color:C.muted,fontSize:10}}>contributed</div><div style={{color:C.green,fontSize:13,fontWeight:600}}>{fmt(m.total_contributed)}</div></div>
-                <div style={{textAlign:"right"}}><div style={{color:C.muted,fontSize:10}}>received</div><div style={{color:C.amber,fontSize:13,fontWeight:600}}>{fmt(m.total_received)}</div></div>
-              </div>
-            </div>
-          ))}
-          {showNewRound&&<NewRoundModal group={group} members={activeMembers} onConfirm={async queue=>{await onStartNewRound(queue);setShowNewRound(false);}} onClose={()=>setShowNewRound(false)}/>}
-        </div>
-      ):(
-        <div>
-          <div style={{background:"linear-gradient(135deg,#0c1520,#091020)",border:`1px solid ${C.border}`,borderRadius:12,padding:20,marginBottom:16,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-            <div><div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".07em",textTransform:"uppercase",marginBottom:6}}>Pool Balance</div><div style={{fontSize:32,fontWeight:900,color:C.text,letterSpacing:"-.02em"}}>{fmt(pool)}</div></div>
-            {activeCycle&&<div style={{textAlign:"right"}}><div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".07em",textTransform:"uppercase",marginBottom:6}}>Cycle {activeCycle.number}</div><div style={{color:C.amber,fontWeight:700,fontSize:15}}>{activeCycle.recipient_name}</div><div style={{color:C.muted,fontSize:11,marginTop:2}}>next recipient</div></div>}
-          </div>
-          {activeCycle&&cycleSlots.length>0&&(
-            <Card style={{marginBottom:16,padding:16}}>
-              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
-                <div style={{color:C.text,fontWeight:600,fontSize:13}}>Cycle {activeCycle.number}</div>
-                <div style={{textAlign:"right"}}>
-                  <div style={{color:C.muted,fontSize:12}}>{paidSlots.length}/{cycleSlots.length} paid</div>
-                  {activeCycle.end_date&&<div style={{color:dueSoon(activeCycle.end_date)?C.amber:C.muted,fontSize:11,marginTop:2}}>{dueLabel(activeCycle.end_date)}</div>}
-                </div>
-              </div>
-              <div style={{height:5,background:C.surface,borderRadius:3,overflow:"hidden",marginBottom:12}}><div style={{height:"100%",width:`${Math.round(paidSlots.length/cycleSlots.length*100)}%`,background:C.green,borderRadius:3}}/></div>
-              {cycleSlots.map(s=>{
-                const col=s.status==="paid"?C.green:s.status==="overdue"?C.red:s.status==="auto-deducted"?C.purple:C.muted;
-                return(
-                  <div key={s.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"7px 0",borderBottom:`1px solid ${C.border}`}}>
-                    <span style={{color:C.text,fontSize:13}}>{s.member_name}</span>
-                    <div style={{display:"flex",alignItems:"center",gap:8}}>{s.paid>0&&<span style={{color:C.green,fontSize:12}}>{fmt(s.paid)}</span>}<Badge color={col}>{s.status}</Badge></div>
-                  </div>
-                );
-              })}
-            </Card>
-          )}
-          {heldTranches.length>0&&(
-            <Card style={{padding:16}}>
-              <div style={{color:C.text,fontWeight:600,fontSize:13,marginBottom:10}}>Held Tranches</div>
-              {heldTranches.map(t=>(
-                <div key={t.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"7px 0",borderBottom:`1px solid ${C.border}`}}>
-                  <div><span style={{color:C.text,fontSize:13}}>{t.member_name}</span><span style={{color:C.muted,fontSize:11,marginLeft:8}}>Tranche {t.number}/{t.total_tranches}</span></div>
-                  <div style={{textAlign:"right"}}><div style={{color:C.amber,fontWeight:600,fontSize:13}}>{fmt(t.amount)}</div><div style={{color:C.muted,fontSize:11}}>releases cycle {t.release_cycle}</div></div>
-                </div>
-              ))}
-            </Card>
-          )}
-        </div>
+      <div style={{background:C.accent,color:"#fff",margin:"-16px -20px 0",padding:"20px 20px 22px"}}>
+        <div style={{fontSize:15}}>In the pool</div>
+        <div style={{fontSize:36,fontWeight:700,lineHeight:1.15,letterSpacing:"-.01em",fontVariantNumeric:"tabular-nums"}}>{fmt(pool)}</div>
+        {activeCycle&&<div style={{marginTop:8,fontSize:15}}>{activeCycle.recipient_name} is paid next</div>}
+      </div>
+      {activeCycle&&cycleSlots.length>0&&(
+        <Section title={`Cycle ${activeCycle.number}`}>
+          <Bar part={paidSlots.length} of={cycleSlots.length}/>
+          <div style={small}>{paidSlots.length} of {cycleSlots.length} paid{activeCycle.end_date?`, ${dueLabel(activeCycle.end_date)}`:""}</div>
+          {cycleSlots.map(s=><Row key={s.id} title={s.member_name} value={s.paid>0?fmt(s.paid):null} note={SLOT_STATUS[s.status]||s.status} bad={s.status==="overdue"}/>)}
+        </Section>
+      )}
+      {heldTranches.length>0&&(
+        <Section title="Held for later">
+          {heldTranches.map(t=><Row key={t.id} title={t.member_name} sub={`Tranche ${t.number} of ${t.total_tranches}`} value={fmt(t.amount)} note={`released in cycle ${t.release_cycle}`}/>)}
+        </Section>
       )}
     </div>
   );
@@ -1034,26 +894,21 @@ function NewRoundModal({group,members,onConfirm,onClose}) {
   function move(from,to){const q=[...queue];const [moved]=q.splice(from,1);q.splice(to,0,moved);setQueue(q);}
   function onDrop(i){if(dragIdx===null||dragIdx===i)return;move(dragIdx,i);setDragIdx(null);setOverIdx(null);}
   // Phones can't drag these rows, so each one has arrows too
-  const arrow=(m,i,to,label,icon)=><button aria-label={`Move ${m.name} ${label}`} disabled={to<0||to>=queue.length} onClick={()=>move(i,to)} style={{width:36,height:36,background:C.card,border:`1px solid ${C.border}`,borderRadius:8,color:C.textMid,fontSize:14,cursor:"pointer",opacity:to<0||to>=queue.length?.3:1}}>{icon}</button>;
+  const arrow=(m,i,to,label,d)=><button aria-label={`Move ${m.name} ${label}`} disabled={to<0||to>=queue.length} onClick={()=>move(i,to)} style={{width:44,height:44,background:"none",border:"none",color:C.text,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",opacity:to<0||to>=queue.length?.25:1}}><Icon d={d}/></button>;
   return(
-    <Modal title={`Start Round ${(group.round_number||1)+1}`} onClose={onClose}>
-      <div style={{color:C.muted,fontSize:13,marginBottom:16,lineHeight:1.5}}>Put members in the order the group agreed on in chat.</div>
+    <Modal title={`Start round ${(group.round_number||1)+1}`} onClose={onClose}>
+      <div style={{marginBottom:12}}>Put members in the order the group agreed on. The first one is paid first.</div>
       <div style={{marginBottom:20}}>
         {queue.map((m,i)=>(
           <div key={m.id} draggable onDragStart={()=>setDragIdx(i)} onDragOver={e=>{e.preventDefault();setOverIdx(i);}} onDrop={()=>onDrop(i)} onDragEnd={()=>{setDragIdx(null);setOverIdx(null);}}
-            style={{display:"flex",alignItems:"center",gap:12,padding:"10px 12px",marginBottom:6,background:overIdx===i?C.accentSoft:C.surface,border:`1px solid ${overIdx===i?C.accent:C.border}`,borderRadius:8,cursor:"grab",opacity:dragIdx===i?.4:1}}>
-            <div style={{color:C.muted,fontSize:13,fontWeight:700,width:20,textAlign:"center"}}>{i+1}</div>
-            <div style={{width:28,height:28,borderRadius:"50%",background:C.accentSoft,display:"flex",alignItems:"center",justifyContent:"center",fontSize:12,color:C.accent,fontWeight:700,flexShrink:0}}>{m.name.charAt(0)}</div>
-            <div style={{flex:1,color:C.text,fontSize:14,fontWeight:600}}>{m.name}</div>
-            {arrow(m,i,i-1,"up","▲")}{arrow(m,i,i+1,"down","▼")}
+            style={{display:"flex",alignItems:"center",padding:"4px 0",borderBottom:`1px solid ${C.border}`,background:overIdx===i?C.mine:C.bg,opacity:dragIdx===i?.4:1}}>
+            <div style={{color:C.muted,width:28}}>{i+1}</div>
+            <div style={{flex:1,minWidth:0,fontWeight:600}}>{m.name}</div>
+            {arrow(m,i,i-1,"up","M6 15l6-6 6 6")}{arrow(m,i,i+1,"down","M6 9l6 6 6-6")}
           </div>
         ))}
       </div>
-      <div style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:8,padding:"10px 14px",marginBottom:16}}>
-        <div style={{color:C.muted,fontSize:12,marginBottom:4}}>Agreed order</div>
-        <div style={{color:C.text,fontSize:13}}>{queue.map((m,i)=>`${i+1}. ${m.name}`).join(" · ")}</div>
-      </div>
-      <Btn full variant="success" onClick={()=>onConfirm(queue)}>Confirm and Start Round {(group.round_number||1)+1}</Btn>
+      <Btn full onClick={()=>onConfirm(queue)}>Start round {(group.round_number||1)+1}</Btn>
     </Modal>
   );
 }
@@ -1069,44 +924,21 @@ function MembersPanel({members,activeMembers,group,user,votes,isAdmin,act}) {
   const removed=members.filter(m=>m.status==="removed");
   return (
     <div>
-      <div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".05em",textTransform:"uppercase",marginBottom:16}}>Active — {activeMembers.length}</div>
       {activeMembers.map(m=>{
         const removalVote=votes.find(v=>v.status==="open"&&v.removal_member_id===m.id);
+        const tags=[m.user_id===user.id&&"you",m.user_id===group.admin_id&&"admin",m.status==="pending-cycle"&&"joins next cycle"].filter(Boolean).join(", ");
         return(
-          <div key={m.id} style={{borderBottom:`1px solid ${C.border}`,paddingBottom:12,marginBottom:12}}>
-            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-              <div style={{display:"flex",alignItems:"center",gap:10}}>
-                <div style={{width:32,height:32,borderRadius:"50%",background:C.accentSoft,display:"flex",alignItems:"center",justifyContent:"center",fontSize:13,color:C.accent,fontWeight:700,flexShrink:0}}>{m.name.charAt(0)}</div>
-                <div>
-                  <div style={{color:C.text,fontSize:13,fontWeight:600}}>
-                    {m.name}
-                    {m.user_id===user.id&&<span style={{color:C.accent,fontSize:11,marginLeft:6}}>you</span>}
-                    {m.user_id===group.admin_id&&<span style={{color:C.amber,fontSize:11,marginLeft:6}}>admin</span>}
-                    {m.status==="pending-cycle"&&<span style={{color:C.amber,fontSize:11,marginLeft:6}}>next cycle</span>}
-                  </div>
-                  <div style={{color:C.muted,fontSize:11,marginTop:1}}>{m.phone}</div>
-                </div>
-              </div>
-              <div style={{textAlign:"right"}}>
-                <div style={{color:C.green,fontSize:12,fontWeight:600}}>{fmt(m.total_contributed)}</div>
-                <div style={{color:C.muted,fontSize:11}}>{fmt(m.total_received)} received</div>
-              </div>
-            </div>
+          <Row key={m.id} title={<>{m.name}{tags&&<span style={{color:C.muted,fontWeight:400}}> ({tags})</span>}</>} sub={m.phone} value={`${fmt(m.total_contributed)} in`} note={`${fmt(m.total_received)} out`}>
             {isAdmin&&m.user_id!==user.id&&!removalVote&&(
               removeConfirm===m.id
-                ?<div style={{display:"flex",gap:8,alignItems:"center",marginTop:8}}><span style={{color:C.muted,fontSize:12}}>Start removal vote?</span><Btn size="sm" variant="danger" onClick={()=>initiateRemoval(m)}>Yes</Btn><Btn size="sm" variant="ghost" onClick={()=>setRemoveConfirm(null)}>Cancel</Btn></div>
-                :<button onClick={()=>setRemoveConfirm(m.id)} style={{background:"none",border:"none",color:C.muted,fontSize:11,cursor:"pointer",marginTop:6,padding:0,fontFamily:"inherit"}}>Remove member</button>
+                ?<div style={{marginTop:8}}><div style={{marginBottom:10}}>Ask the group to vote on removing {m.name}?</div><div style={{display:"flex",gap:8}}><Btn size="sm" variant="danger" onClick={()=>initiateRemoval(m)}>Start the vote</Btn><Btn size="sm" variant="plain" onClick={()=>setRemoveConfirm(null)}>Cancel</Btn></div></div>
+                :<Link color={C.muted} onClick={()=>setRemoveConfirm(m.id)} style={{fontWeight:400,fontSize:14,paddingBottom:0}}>Remove member</Link>
             )}
             {removalVote&&<RemovalVoteBar vote={removalVote} user={user} activeMembers={activeMembers} member={m} onVote={castRemovalVote}/>}
-          </div>
+          </Row>
         );
       })}
-      {removed.length>0&&(
-        <div style={{marginTop:16}}>
-          <div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".05em",textTransform:"uppercase",marginBottom:10}}>Removed</div>
-          {removed.map(m=><div key={m.id} style={{display:"flex",justifyContent:"space-between",padding:"8px 0",opacity:.45}}><div style={{color:C.muted,fontSize:13}}>{m.name}</div><div style={{color:C.muted,fontSize:11}}>{fmtD(m.removed_at||m.joined_at)}</div></div>)}
-        </div>
-      )}
+      {removed.length>0&&<Section title="Removed">{removed.map(m=><Row key={m.id} title={<span style={{color:C.muted,fontWeight:400}}>{m.name}</span>} note={fmtD(m.removed_at||m.joined_at)}/>)}</Section>}
     </div>
   );
 }
@@ -1120,21 +952,22 @@ function RemovalVoteBar({vote,user,activeMembers,member,onVote}) {
   const canVote=!myVote&&member.user_id!==user.id;
   const total=yeas+nays;
   return(
-    <div style={{background:C.redSoft,border:`1px solid ${C.red}22`,borderRadius:8,padding:"10px 12px",marginTop:8}}>
-      <div style={{color:C.red,fontSize:12,fontWeight:600,marginBottom:6}}>Removal vote in progress</div>
-      <div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:C.muted,marginBottom:5}}><span style={{color:C.green}}>{yeas} remove</span><span>{total}/{activeMembers.length}</span><span style={{color:C.red}}>{nays} keep</span></div>
-      <div style={{height:3,background:C.surface,borderRadius:2,overflow:"hidden",marginBottom:8}}><div style={{height:"100%",width:`${total>0?Math.round(yeas/total*100):0}%`,background:C.red,borderRadius:2}}/></div>
-      {canVote&&<div style={{display:"flex",gap:8}}><Btn size="sm" variant="danger" onClick={()=>onVote(vote,"yea")}>Remove</Btn><Btn size="sm" variant="ghost" onClick={()=>onVote(vote,"nay")}>Keep</Btn></div>}
-      {myVote&&<span style={{color:C.muted,fontSize:11}}>You voted {myVote.choice==="yea"?"Remove":"Keep"}</span>}
-      {member.user_id===user.id&&<span style={{color:C.muted,fontSize:11}}>A vote is open about your membership.</span>}
+    <div style={{marginTop:10}}>
+      <div style={{fontWeight:600}}>The group is voting on removing {member.user_id===user.id?"you":member.name}.</div>
+      <div style={small}>{yeas} remove, {nays} keep, {total} of {activeMembers.length} voted</div>
+      {canVote&&<div style={{display:"flex",gap:8,marginTop:10}}><Btn size="sm" variant="danger" onClick={()=>onVote(vote,"yea")}>Remove</Btn><Btn size="sm" variant="plain" onClick={()=>onVote(vote,"nay")}>Keep</Btn></div>}
+      {myVote&&<div style={{marginTop:4}}>You voted {myVote.choice==="yea"?"Remove":"Keep"}</div>}
     </div>
   );
 }
 
+const LOAN_STATUS={voting:"Being voted on",approved:"Approved",active:"Being repaid",settled:"Repaid",rejected:"Rejected"};
+const ENTRY={"contribution":"Contribution","payout":"Payout","tranche-release":"Tranche release","loan-disbursement":"Loan paid out","loan-repayment":"Loan repayment","loan-deduction":"Kept back for loan"};
+
 // ── My Status Panel ───────────────────────────────────────────────────────────
-function MyStatusPanel({group,activeCycle,cycleSlots,contributions,tranches,loans,votes,user,members,served}) {
+function MyStatusPanel({group,activeCycle,cycleSlots,contributions,tranches,loans,user,members,served}) {
   const myMember=members.find(m=>m.user_id===user.id);
-  if(!myMember) return <div style={{textAlign:"center",color:C.muted,fontSize:14,padding:32}}>You are not an active member of this group yet.</div>;
+  if(!myMember) return <Empty>You are not a member of this group.</Empty>;
   const mySlot=cycleSlots.find(s=>s.member_id===myMember.id);
   const myContribs=contributions.filter(c=>c.member_id===myMember.id&&c.type==="contribution");
   const myPayouts=contributions.filter(c=>c.member_id===myMember.id&&["payout","tranche-release"].includes(c.type));
@@ -1143,147 +976,74 @@ function MyStatusPanel({group,activeCycle,cycleSlots,contributions,tranches,loan
   const myLoan=loans.find(l=>l.member_id===myMember.id&&["voting","approved","active"].includes(l.status));
   // Place in this round's line; -1 once they have had their turn
   const queuePos=activeCycle?[activeCycle.recipient_id,...upcomingRecipients(group.recipient_queue,served,activeCycle.recipient_id,members)].indexOf(myMember.id):-1;
-  const slotColor=mySlot?.status==="paid"?C.green:mySlot?.status==="overdue"?C.red:mySlot?.status==="auto-deducted"?C.purple:C.amber;
   return(
     <div>
       {activeCycle&&(
-        <Card style={{marginBottom:16,background:"linear-gradient(135deg,#0c1520,#091020)"}}>
-          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
-            <div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".07em",textTransform:"uppercase"}}>Cycle {activeCycle.number} — My Status</div>
-            {activeCycle.end_date&&<div style={{color:dueSoon(activeCycle.end_date)?C.amber:C.muted,fontSize:11,fontWeight:600}}>{dueLabel(activeCycle.end_date)}</div>}
-          </div>
-          {mySlot?(
-            <div>
-              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
-                <div><div style={{color:slotColor,fontWeight:800,fontSize:20}}>{mySlot.status==="paid"?"Paid":"Pending"}</div>{mySlot.status==="paid"&&<div style={{color:C.green,fontSize:13,marginTop:2}}>{fmt(mySlot.paid)} contributed</div>}{mySlot.status==="pending"&&<div style={{color:C.muted,fontSize:13,marginTop:2}}>Expected: {fmt(mySlot.expected)}</div>}</div>
-                <Badge color={slotColor}>{mySlot.status}</Badge>
-              </div>
-              {mySlot.status==="pending"&&<div style={{background:C.amberSoft,border:`1px solid ${C.amber}33`,borderRadius:8,padding:"8px 12px"}}><div style={{color:C.amber,fontSize:12,fontWeight:600}}>Payment due this cycle</div><div style={{color:C.textMid,fontSize:12,marginTop:2}}>Amount: {fmt(group.contribution_amount)} · Contact admin to record your M-Pesa payment</div></div>}
-            </div>
-          ):<div style={{color:C.muted,fontSize:13}}>You will join from the next cycle.</div>}
-        </Card>
+        <Section title={`Cycle ${activeCycle.number}`} first>
+          <Row title={mySlot?SLOT_STATUS[mySlot.status]||mySlot.status:"You join from the next cycle"} value={mySlot?fmt(mySlot.status==="paid"?mySlot.paid:mySlot.expected-mySlot.paid):null}
+            sub={mySlot?.status==="pending"?"Pay by M-Pesa, then ask the admin to record it.":null} note={mySlot?.status==="paid"?null:activeCycle.end_date?dueLabel(activeCycle.end_date):null} bad={mySlot?.status==="overdue"}/>
+        </Section>
       )}
       {queuePos>=0&&(
-        <Card style={{marginBottom:16}}>
-          <div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".07em",textTransform:"uppercase",marginBottom:8}}>Payout Queue</div>
-          <div style={{display:"flex",alignItems:"center",gap:12}}>
-            <div style={{width:44,height:44,borderRadius:"50%",background:queuePos===0?C.amberSoft:C.accentSoft,border:`1px solid ${queuePos===0?C.amber:C.accent}44`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:18,fontWeight:900,color:queuePos===0?C.amber:C.accent}}>{queuePos+1}</div>
-            <div><div style={{color:C.text,fontWeight:700,fontSize:14}}>{queuePos===0?"You are next in line":"Position "+(queuePos+1)+" in queue"}</div><div style={{color:C.muted,fontSize:12,marginTop:2}}>{queuePos===0?"You will receive the payout at the end of this cycle":queuePos+" cycle"+(queuePos>1?"s":"")+" before your turn"}</div></div>
-          </div>
-        </Card>
-      )}
-      {heldTranches.length>0&&(
-        <Card style={{marginBottom:16}}>
-          <div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".07em",textTransform:"uppercase",marginBottom:10}}>Held Tranches</div>
-          {heldTranches.map(t=>(
-            <div key={t.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"8px 0",borderBottom:`1px solid ${C.border}`}}>
-              <div><div style={{color:C.text,fontSize:13,fontWeight:600}}>Tranche {t.number} of {t.total_tranches}</div><div style={{color:C.muted,fontSize:11,marginTop:2}}>Releases at cycle {t.release_cycle}{t.is_last?" (final)":""}</div></div>
-              <div style={{color:C.amber,fontWeight:700,fontSize:14}}>{fmt(t.amount)}</div>
-            </div>
-          ))}
-          <div style={{color:C.muted,fontSize:11,marginTop:10}}>Total held: <span style={{color:C.amber,fontWeight:600}}>{fmt(heldTranches.reduce((s,t)=>s+t.amount,0))}</span></div>
-        </Card>
+        <Section title="My turn">
+          <Row title={queuePos===0?"You get this cycle's payout":`You are number ${queuePos+1} in line`} sub={queuePos===0?"It is paid when the cycle closes.":`${queuePos} cycle${queuePos>1?"s":""} before your turn`}/>
+        </Section>
       )}
       {myLoan&&(
-        <Card style={{marginBottom:16,borderColor:myLoan.status==="voting"?C.amber+"44":C.accent+"44"}}>
-          <div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".07em",textTransform:"uppercase",marginBottom:10}}>My Loan</div>
-          <div style={{display:"flex",justifyContent:"space-between",marginBottom:10}}>
-            <div><div style={{color:C.text,fontWeight:700,fontSize:14}}>{fmt(myLoan.amount)}</div><div style={{color:C.muted,fontSize:12}}>{myLoan.reason}</div></div>
-            <Badge color={myLoan.status==="voting"?C.amber:C.accent}>{myLoan.status}</Badge>
-          </div>
-          {myLoan.status==="active"&&<><div style={{height:4,background:C.surface,borderRadius:2,overflow:"hidden",marginBottom:6}}><div style={{height:"100%",width:`${Math.round(myLoan.total_repaid/myLoan.total_owed*100)}%`,background:C.green,borderRadius:2}}/></div><div style={{color:C.muted,fontSize:12}}>{fmt(myLoan.total_repaid)} repaid · {fmt(myLoan.total_owed-myLoan.total_repaid)} remaining · {fmt(myLoan.installment)}/cycle</div><div style={{color:C.textMid,fontSize:12,marginTop:4}}>Paid separately from your contribution. Your loan goes down when the admin records the money.</div></>}
-          {myLoan.status==="voting"&&<div style={{color:C.muted,fontSize:12}}>The group is currently voting on your request.</div>}
-          {myLoan.status==="approved"&&<div style={{color:C.muted,fontSize:12}}>Approved — waiting for admin to confirm disbursement.</div>}
-        </Card>
+        <Section title="My loan">
+          <Row title={LOAN_STATUS[myLoan.status]} sub={myLoan.reason} value={fmt(myLoan.amount)}>
+            {myLoan.status==="active"&&<><Bar part={myLoan.total_repaid} of={myLoan.total_owed}/><div>{fmt(myLoan.total_owed-myLoan.total_repaid)} left to repay, {fmt(myLoan.installment)} per cycle.</div><div style={small}>Pay it on top of your contribution. It goes down when the admin records the money.</div></>}
+            {myLoan.status==="voting"&&<div style={small}>The group is voting on your request.</div>}
+            {myLoan.status==="approved"&&<div style={small}>The admin still has to pay it out.</div>}
+          </Row>
+        </Section>
       )}
-      <div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".07em",textTransform:"uppercase",marginBottom:10}}>My Contribution History</div>
-      {myContribs.length===0?<div style={{textAlign:"center",color:C.muted,fontSize:13,padding:20}}>No contributions yet.</div>
-      :myContribs.map(c=>(
-        <div key={c.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"10px 0",borderBottom:`1px solid ${C.border}`}}>
-          <div><div style={{color:C.text,fontSize:13}}>Cycle contribution</div><div style={{color:C.muted,fontSize:11,marginTop:1}}>{fmtD(c.created_at)}{c.mpesa_ref?` · ${c.mpesa_ref}`:""}</div></div>
-          <div style={{color:C.green,fontWeight:700,fontSize:13}}>+{fmt(c.amount)}</div>
-        </div>
-      ))}
+      {heldTranches.length>0&&(
+        <Section title="Held for me">
+          {heldTranches.map(t=><Row key={t.id} title={`Tranche ${t.number} of ${t.total_tranches}`} sub={`Released in cycle ${t.release_cycle}`} value={fmt(t.amount)}/>)}
+          {heldTranches.length>1&&<Row title="Total held" value={fmt(heldTranches.reduce((s,t)=>s+t.amount,0))}/>}
+        </Section>
+      )}
+      <Section title="What I have paid in">
+        {myContribs.length===0?<Empty>Nothing yet.</Empty>:myContribs.map(c=><Row key={c.id} title={fmtD(c.created_at)} sub={c.mpesa_ref} value={fmt(c.amount)}/>)}
+      </Section>
       {myPayouts.length>0&&(
-        <>
-          <div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".07em",textTransform:"uppercase",margin:"16px 0 10px"}}>My Payouts</div>
-          {myPayouts.map(c=>(
-            <div key={c.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"10px 0",borderBottom:`1px solid ${C.border}`}}>
-              <div><div style={{color:C.text,fontSize:13}}>{c.type==="payout"?"Payout":"Tranche release"}</div><div style={{color:C.muted,fontSize:11,marginTop:1}}>{fmtD(c.created_at)}</div></div>
-              <div style={{color:C.amber,fontWeight:700,fontSize:13}}>+{fmt(c.amount)}</div>
-            </div>
-          ))}
-        </>
+        <Section title="What I have received">
+          {myPayouts.map(c=><Row key={c.id} title={fmtD(c.created_at)} sub={ENTRY[c.type]} value={fmt(c.amount)}/>)}
+        </Section>
       )}
     </div>
   );
 }
 
 function TransactionsPanel({contributions}) {
-  return(
-    <div>
-      {contributions.length===0?<div style={{textAlign:"center",color:C.muted,fontSize:14,padding:32}}>No transactions yet.</div>
-      :contributions.map(t=>(
-        <div key={t.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"11px 0",borderBottom:`1px solid ${C.border}`}}>
-          <div><div style={{color:C.text,fontSize:13,fontWeight:600}}>{t.member_name}</div><div style={{color:C.muted,fontSize:11,marginTop:1}}>{fmtD(t.created_at)}{t.mpesa_ref&&` · ${t.mpesa_ref}`}</div></div>
-          <div style={{textAlign:"right"}}>
-            {/* A deduction was kept back from a payout, so no money moved in or out */}
-            <div style={{color:INFLOWS.includes(t.type)?C.green:t.type==="loan-disbursement"?C.red:t.type==="loan-deduction"?C.purple:C.amber,fontWeight:700,fontSize:13}}>{INFLOWS.includes(t.type)?"+":t.type==="loan-deduction"?"":"-"}{fmt(t.amount)}</div>
-            <Badge color={t.type==="contribution"?C.green:t.type==="payout"||t.type==="tranche-release"?C.amber:t.type==="loan-disbursement"?C.red:C.purple} style={{marginTop:3}}>{t.type.replace(/-/g," ")}</Badge>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
+  // A deduction was kept back from a payout, so no money moved in or out
+  const sign=t=>INFLOWS.includes(t.type)?"+ ":t.type==="loan-deduction"?"":"− ";
+  if(!contributions.length)return <Empty>No transactions yet.</Empty>;
+  return contributions.map(t=><Row key={t.id} title={t.member_name} sub={ENTRY[t.type]||t.type} value={sign(t)+fmt(t.amount)} note={[fmtD(t.created_at),t.mpesa_ref].filter(Boolean).join(", ")}/>);
 }
 
 function LoansPanel({loans,votes,members,user,isAdmin,act,onRepay}) {
   const castVote=(vote,loanId,choice)=>act("cast_vote",{p_vote_id:vote.id,p_choice:choice});
   const disburse=loan=>act("disburse_loan",{p_loan_id:loan.id});
 
-  return(
-    <div>
-      {loans.length===0?<div style={{textAlign:"center",color:C.muted,fontSize:14,padding:32}}>No loans yet.</div>
-      :loans.map(loan=>{
-        const vote=votes.find(v=>v.loan_id===loan.id&&v.status==="open");
-        const myMemberId=members.find(m=>m.user_id===user.id)?.id;
-        const progress=loan.total_owed>0?Math.round(loan.total_repaid/loan.total_owed*100):0;
-        const statusColMap={voting:C.amber,approved:C.green,active:C.accent,settled:C.green,rejected:C.red};
-        return(
-          <Card key={loan.id} style={{marginBottom:12,borderColor:loan.status==="approved"?C.green+"55":C.border}}>
-            <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:10}}>
-              <div><div style={{color:C.text,fontWeight:700,fontSize:14,marginBottom:2}}>{loan.member_name}</div><div style={{color:C.muted,fontSize:12}}>{loan.reason}</div></div>
-              <div style={{textAlign:"right"}}><div style={{color:C.text,fontWeight:800,fontSize:15}}>{fmt(loan.amount)}</div><Badge color={statusColMap[loan.status]||C.muted} style={{marginTop:4}}>{loan.status}</Badge></div>
-            </div>
-            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8,marginBottom:10}}>
-              {[["Total Owed",fmt(loan.total_owed||loan.amount),C.text],["Per Cycle",fmt(loan.installment||0),C.accent],["Interest",`${loan.interest_rate}%`,C.amber]].map(([l,v,c])=>(
-                <div key={l} style={{background:C.surface,borderRadius:8,padding:"8px 10px"}}><div style={{color:C.muted,fontSize:10,fontWeight:600,letterSpacing:".04em",textTransform:"uppercase",marginBottom:3}}>{l}</div><div style={{color:c,fontSize:13,fontWeight:700}}>{v}</div></div>
-              ))}
-            </div>
-            {["active","settled"].includes(loan.status)&&(
-              <div style={{marginBottom:10}}>
-                <div style={{display:"flex",justifyContent:"space-between",fontSize:12,color:C.muted,marginBottom:4}}><span style={{color:C.green}}>{fmt(loan.total_repaid)} repaid</span><span>{fmt(loan.total_owed-loan.total_repaid)} remaining</span></div>
-                <div style={{height:4,background:C.surface,borderRadius:2,overflow:"hidden"}}><div style={{height:"100%",width:`${progress}%`,background:C.green,borderRadius:2}}/></div>
-              </div>
-            )}
-            {loan.status==="active"&&isAdmin&&<Btn size="sm" variant="subtle" onClick={()=>onRepay(loan)}>Record Repayment</Btn>}
-            {/* Option C — admin confirm disbursement after vote passes */}
-            {loan.status==="approved"&&isAdmin&&(
-              <div style={{background:C.greenSoft,border:`1px solid ${C.green}33`,borderRadius:8,padding:"12px 14px",marginTop:6}}>
-                <div style={{color:C.green,fontWeight:700,fontSize:13,marginBottom:4}}>Group approved this loan</div>
-                <div style={{color:C.textMid,fontSize:12,marginBottom:10}}>Confirm to release {fmt(loan.amount)} to {loan.member_name}. This action is permanent and logged.</div>
-                <Btn size="sm" variant="success" onClick={()=>disburse(loan)}>Confirm Disbursement</Btn>
-              </div>
-            )}
-            {loan.status==="approved"&&!isAdmin&&(
-              <div style={{color:C.green,fontSize:12,marginTop:6}}>Approved — waiting for admin to confirm disbursement.</div>
-            )}
-            {vote&&<LoanVoteBar vote={vote} loanId={loan.id} loanMemberId={loan.member_id} myMemberId={myMemberId} members={members} user={user} onVote={castVote}/>}
-          </Card>
-        );
-      })}
-    </div>
-  );
+  if(!loans.length)return <Empty>No loans yet.</Empty>;
+  const myMemberId=members.find(m=>m.user_id===user.id)?.id;
+  return loans.map(loan=>{
+    const vote=votes.find(v=>v.loan_id===loan.id&&v.status==="open");
+    return(
+      <Row key={loan.id} title={loan.member_name} sub={loan.reason} value={fmt(loan.amount)} note={LOAN_STATUS[loan.status]}>
+        <div style={{...small,marginTop:6}}>{fmt(loan.total_owed)} to repay with {loan.interest_rate}% interest, {fmt(loan.installment)} per cycle</div>
+        {["active","settled"].includes(loan.status)&&<><Bar part={loan.total_repaid} of={loan.total_owed}/><div style={small}>{fmt(loan.total_repaid)} repaid, {fmt(loan.total_owed-loan.total_repaid)} left</div></>}
+        {loan.status==="active"&&isAdmin&&<Btn size="sm" variant="plain" style={{marginTop:10}} onClick={()=>onRepay(loan)}>Record repayment</Btn>}
+        {/* The admin pays the money out after the vote passes */}
+        {loan.status==="approved"&&(isAdmin
+          ?<div style={{marginTop:10}}><div style={{marginBottom:10}}>The group approved this loan. Confirm once you have sent {fmt(loan.amount)} to {loan.member_name}. It cannot be undone.</div><Btn size="sm" onClick={()=>disburse(loan)}>Confirm payout</Btn></div>
+          :<div style={{marginTop:6}}>Approved, waiting for admin to pay it out.</div>)}
+        {vote&&<LoanVoteBar vote={vote} loanId={loan.id} loanMemberId={loan.member_id} myMemberId={myMemberId} members={members} user={user} onVote={castVote}/>}
+      </Row>
+    );
+  });
 }
 
 function LoanVoteBar({vote,loanId,loanMemberId,myMemberId,members,user,onVote}) {
@@ -1295,14 +1055,11 @@ function LoanVoteBar({vote,loanId,loanMemberId,myMemberId,members,user,onVote}) 
   const canVote=!myVote&&loanMemberId!==myMemberId;
   const total=yeas+nays;
   return(
-    <div style={{marginTop:8}}>
-      <div style={{display:"flex",justifyContent:"space-between",fontSize:12,color:C.muted,marginBottom:4}}><span style={{color:C.green}}>{yeas} approve</span><span>{total}/{members.length}</span><span style={{color:C.red}}>{nays} reject</span></div>
-      <div style={{height:4,background:C.surface,borderRadius:2,overflow:"hidden",marginBottom:8}}><div style={{height:"100%",width:`${total>0?Math.round(yeas/total*100):0}%`,background:C.green,borderRadius:2}}/></div>
-      <div style={{display:"flex",gap:8,alignItems:"center"}}>
-        {canVote&&<><Btn size="sm" variant="success" onClick={()=>onVote(vote,loanId,"yea")}>Approve</Btn><Btn size="sm" variant="danger" onClick={()=>onVote(vote,loanId,"nay")}>Reject</Btn></>}
-        {myVote&&<span style={{color:C.muted,fontSize:12}}>You voted {myVote.choice==="yea"?"Approve":"Reject"}</span>}
-        {loanMemberId===myMemberId&&<span style={{color:C.muted,fontSize:12}}>Your request — awaiting votes</span>}
-      </div>
+    <div style={{marginTop:10}}>
+      <div style={small}>{yeas} approve, {nays} reject, {total} of {members.length} voted</div>
+      {canVote&&<div style={{display:"flex",gap:8,marginTop:10}}><Btn size="sm" onClick={()=>onVote(vote,loanId,"yea")}>Approve</Btn><Btn size="sm" variant="plain" onClick={()=>onVote(vote,loanId,"nay")}>Reject</Btn></div>}
+      {myVote&&<div>You voted {myVote.choice==="yea"?"Approve":"Reject"}</div>}
+      {loanMemberId===myMemberId&&<div>This is your request. The others vote on it.</div>}
     </div>
   );
 }
@@ -1311,12 +1068,8 @@ function VotesPanel({votes,members,user,isAdmin,act}) {
   const regularVotes=votes.filter(v=>!v.removal_member_id&&!v.loan_id);
   const castVote=(voteId,choice)=>act("cast_vote",{p_vote_id:voteId,p_choice:choice});
 
-  return(
-    <div>
-      {regularVotes.length===0?<div style={{textAlign:"center",color:C.muted,fontSize:14,padding:32}}>No votes yet. Admin can create one from the + menu.</div>
-      :regularVotes.map(v=><VoteCard key={v.id} vote={v} user={user} members={members} isAdmin={isAdmin} onVote={castVote} onCloseVote={()=>act("close_vote",{p_vote_id:v.id})}/>)}
-    </div>
-  );
+  if(!regularVotes.length)return <Empty>No votes yet.{isAdmin&&" You can start one with the + button in the chat."}</Empty>;
+  return regularVotes.map(v=><VoteCard key={v.id} vote={v} user={user} members={members} isAdmin={isAdmin} onVote={castVote} onCloseVote={()=>act("close_vote",{p_vote_id:v.id})}/>);
 }
 
 function VoteCard({vote,user,members,isAdmin,onVote,onCloseVote}) {
@@ -1327,49 +1080,30 @@ function VoteCard({vote,user,members,isAdmin,onVote,onCloseVote}) {
   const nays=choices.filter(c=>c.choice==="nay");
   const myVote=choices.find(c=>c.user_id===user.id);
   const canVote=!myVote&&vote.status==="open"&&!!members.find(m=>m.user_id===user.id);
-  const total=yeas.length+nays.length;
 
   // Map user ids to names using members list
   const nameOf=uid=>members.find(m=>m.user_id===uid)?.name||"Unknown";
 
+  const voters={yes:yeas,no:nays}[showVoters]||[];
   return(
-    <Card style={{marginBottom:12}}>
-      <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:8}}>
-        <div style={{flex:1}}><div style={{color:C.text,fontWeight:700,fontSize:14,marginBottom:2}}>{vote.question}</div>{vote.description&&<div style={{color:C.muted,fontSize:13,marginBottom:4}}>{vote.description}</div>}<div style={{color:C.muted,fontSize:11}}>{vote.created_by_name} · {fmtD(vote.created_at)} · {fmtAge(vote.created_at)}</div></div>
-        <Badge color={vote.status==="open"?C.green:C.muted}>{vote.status}</Badge>
+    <Row title={vote.question} sub={<>{vote.description&&<>{vote.description}<br/></>}{vote.created_by_name}, {fmtD(vote.created_at)}</>} note={vote.status==="open"?"Open":"Closed"}>
+      <div style={{display:"flex",gap:20,marginTop:4}}>
+        <Link onClick={()=>setShowVoters(s=>s==="yes"?false:"yes")}>{yeas.length} yes</Link>
+        <Link onClick={()=>setShowVoters(s=>s==="no"?false:"no")}>{nays.length} no</Link>
       </div>
-      <div style={{marginBottom:8}}>
-        <div style={{display:"flex",justifyContent:"space-between",color:C.muted,fontSize:12,marginBottom:4}}>
-          <span style={{color:C.green,cursor:"pointer"}} onClick={()=>setShowVoters(s=>s==="yes"?false:"yes")}>{yeas.length} yes</span>
-          <span>{total} votes</span>
-          <span style={{color:C.red,cursor:"pointer"}} onClick={()=>setShowVoters(s=>s==="no"?false:"no")}>{nays.length} no</span>
-        </div>
-        <div style={{height:4,background:C.surface,borderRadius:2,overflow:"hidden",marginBottom:4}}><div style={{height:"100%",width:`${total>0?Math.round(yeas.length/total*100):0}%`,background:C.green,borderRadius:2}}/></div>
-        {/* Voter names — tap yes/no count to reveal */}
-        {showVoters==="yes"&&yeas.length>0&&(
-          <div style={{background:C.greenSoft,border:`1px solid ${C.green}22`,borderRadius:6,padding:"6px 10px",marginTop:6}}>
-            <div style={{color:C.green,fontSize:11,fontWeight:600,marginBottom:3}}>Voted Yes</div>
-            <div style={{color:C.textMid,fontSize:12}}>{yeas.map(c=>nameOf(c.user_id)).join(", ")}</div>
-          </div>
-        )}
-        {showVoters==="no"&&nays.length>0&&(
-          <div style={{background:C.redSoft,border:`1px solid ${C.red}22`,borderRadius:6,padding:"6px 10px",marginTop:6}}>
-            <div style={{color:C.red,fontSize:11,fontWeight:600,marginBottom:3}}>Voted No</div>
-            <div style={{color:C.textMid,fontSize:12}}>{nays.map(c=>nameOf(c.user_id)).join(", ")}</div>
-          </div>
-        )}
-      </div>
+      {/* Tap a count to see who voted that way */}
+      {voters.length>0&&<div style={{...small,marginBottom:8}}>{voters.map(c=>nameOf(c.user_id)).join(", ")}</div>}
       <div style={{display:"flex",gap:8,alignItems:"center"}}>
-        {canVote&&<><Btn size="sm" variant="success" onClick={()=>onVote(vote.id,"yea")}>Yes</Btn><Btn size="sm" variant="danger" onClick={()=>onVote(vote.id,"nay")}>No</Btn></>}
-        {myVote&&<span style={{color:C.muted,fontSize:12}}>You voted {myVote.choice==="yea"?"Yes":"No"}</span>}
-        {isAdmin&&vote.status==="open"&&<Btn size="sm" variant="ghost" style={{marginLeft:"auto"}} onClick={onCloseVote}>Close</Btn>}
+        {canVote&&<><Btn size="sm" onClick={()=>onVote(vote.id,"yea")}>Yes</Btn><Btn size="sm" variant="plain" onClick={()=>onVote(vote.id,"nay")}>No</Btn></>}
+        {myVote&&<span>You voted {myVote.choice==="yea"?"Yes":"No"}</span>}
+        {isAdmin&&vote.status==="open"&&<Link style={{marginLeft:"auto"}} onClick={onCloseVote}>End vote</Link>}
       </div>
-    </Card>
+    </Row>
   );
 }
 
 // ── Group Settings Panel ─────────────────────────────────────────────────────
-function GroupSettingsPanel({group,contributions,act,setPanel}) {
+function GroupSettingsPanel({group,contributions,act}) {
   const hasPayments=contributions.length>0;
   const [form,setForm]=useState({name:group.name,description:group.description||"",contribution_amount:group.contribution_amount,payout_schedule:group.payout_schedule,payout_percent:group.payout_percent,interest_rate:group.interest_rate,max_loan_multiplier:group.max_loan_multiplier});
   const [saving,setSaving]=useState(false); const [saved,setSaved]=useState(false);
@@ -1385,23 +1119,19 @@ function GroupSettingsPanel({group,contributions,act,setPanel}) {
   }
   return(
     <div>
-      <Inp label="Group Name" value={form.name} onChange={set("name")}/>
-      <Inp label="Description" placeholder="Purpose of this group" value={form.description} onChange={set("description")}/>
+      <Inp label="Group name" value={form.name} onChange={set("name")}/>
+      <Inp label="Description" placeholder="What the group is for" value={form.description} onChange={set("description")}/>
       {hasPayments
-        ?<div style={{background:C.amberSoft,border:`1px solid ${C.amber}33`,borderRadius:8,padding:"10px 14px",marginBottom:14}}><div style={{color:C.amber,fontWeight:600,fontSize:13,marginBottom:3}}>Financial settings locked</div><div style={{color:C.textMid,fontSize:12}}>Cannot be changed after payments have been recorded.</div></div>
-        :<div>
-          <div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".05em",textTransform:"uppercase",marginBottom:10,marginTop:4}}>Financial Settings</div>
-          <Inp label="Contribution Amount (TZS)" type="number" value={form.contribution_amount} onChange={set("contribution_amount")}/>
-          <Sel label="Payout Schedule" value={form.payout_schedule} onChange={set("payout_schedule")}><option value="weekly">Weekly</option><option value="monthly">Monthly</option></Sel>
-          <Sel label="Release Percentage" value={form.payout_percent} onChange={set("payout_percent")}><option value="25">25% — 4 releases</option><option value="50">50% — 2 releases</option><option value="100">100% — full trust</option></Sel>
-          <Sel label="Loan Interest Rate" value={form.interest_rate} onChange={set("interest_rate")}><option value="0">0%</option><option value="5">5%</option><option value="10">10%</option><option value="15">15%</option><option value="20">20%</option></Sel>
-          <Sel label="Maximum Loan Amount" value={form.max_loan_multiplier} onChange={set("max_loan_multiplier")}><option value="1">1× contribution</option><option value="2">2× contribution</option><option value="3">3× contribution</option><option value="5">5× contribution</option><option value="0">No limit</option></Sel>
-        </div>
+        ?<Note>Contribution, payout and loan settings can't change once payments have been recorded.</Note>
+        :<>
+          <Inp label="Each member pays (TZS)" type="number" value={form.contribution_amount} onChange={set("contribution_amount")}/>
+          <Sel label="How often" value={form.payout_schedule} onChange={set("payout_schedule")}><option value="weekly">Every week</option><option value="monthly">Every month</option></Sel>
+          <Sel label="How a payout is released" value={form.payout_percent} onChange={set("payout_percent")}><option value="25">25% at a time, in 4 parts</option><option value="50">50% at a time, in 2 parts</option><option value="100">All at once</option></Sel>
+          <Sel label="Interest on loans" value={form.interest_rate} onChange={set("interest_rate")}><option value="0">No interest</option><option value="5">5%</option><option value="10">10%</option><option value="15">15%</option><option value="20">20%</option></Sel>
+          <Sel label="Largest loan" value={form.max_loan_multiplier} onChange={set("max_loan_multiplier")}><option value="1">1 contribution</option><option value="2">2 contributions</option><option value="3">3 contributions</option><option value="5">5 contributions</option><option value="0">No limit</option></Sel>
+        </>
       }
-      <div style={{display:"flex",gap:10,alignItems:"center"}}>
-        <Btn onClick={save} disabled={saving}>{saving?"Saving...":saved?"Saved":"Save Changes"}</Btn>
-        <Btn variant="ghost" onClick={()=>setPanel("menu")}>Cancel</Btn>
-      </div>
+      <Btn full onClick={save} disabled={saving}>{saving?"Saving...":saved?"Saved":"Save changes"}</Btn>
     </div>
   );
 }
@@ -1418,23 +1148,12 @@ function AuditPanel({groupId}) {
     }).catch(e=>{setError(e.message);setLoading(false);});
   },[groupId]);
   if(loading)return <Spinner/>;
-  if(error)return <div style={{color:C.red,fontSize:13,textAlign:"center",padding:32}}>Could not load the audit log: {error}</div>;
+  if(error)return <Err>Could not load the audit log: {error}</Err>;
   return(
     <div>
-      {valid!==null&&(
-        <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:14,padding:"7px 11px",background:valid?C.greenSoft:C.redSoft,border:`1px solid ${valid?C.green:C.red}28`,borderRadius:8}}>
-          <div style={{width:7,height:7,borderRadius:"50%",background:valid?C.green:C.red,flexShrink:0}}/>
-          <span style={{color:valid?C.green:C.red,fontSize:12,fontWeight:600}}>{valid?"Chain verified":"Chain integrity broken"}</span>
-        </div>
-      )}
-      {[...logs].reverse().map(log=>(
-        <div key={log.id} style={{padding:"10px 0",borderBottom:`1px solid ${C.border}`}}>
-          <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
-            <div style={{flex:1}}><div style={{color:C.text,fontSize:13}}>{log.description}</div><div style={{color:C.muted,fontSize:11,marginTop:3}}>by {log.user_name}</div></div>
-            <div style={{textAlign:"right",flexShrink:0,marginLeft:10}}><div style={{color:C.muted,fontSize:11}}>{fmtD(log.created_at)}</div><div style={{fontFamily:"monospace",fontSize:9,color:C.muted,marginTop:2}}>{log.hash?.slice(0,8)}…</div></div>
-          </div>
-        </div>
-      ))}
+      {valid===true&&<Note>Checked. No entry here has been altered.</Note>}
+      {valid===false&&<Err>Warning: an entry in this log has been altered or is missing.</Err>}
+      {[...logs].reverse().map(log=><div key={log.id} style={{borderBottom:`1px solid ${C.border}`,padding:"12px 0"}}><div>{log.description}</div><div style={small}>{log.user_name}, {fmtD(log.created_at)}</div></div>)}
     </div>
   );
 }
@@ -1445,19 +1164,17 @@ function AuditPanel({groupId}) {
 function CloseCycleModal({cycle,act,onClose}) {
   const {data:plan,error}=useAsync(()=>rpc("close_cycle_plan",{p_cycle_id:cycle.id}),[cycle.id]);
   return(
-    <Modal title={`Close Cycle ${cycle.number}?`} onClose={onClose}>
-      {error?<div style={{color:C.red,fontSize:13,marginBottom:12}}>{error}</div>:!plan?<Spinner/>:<>
-        {plan.unpaid.length>0&&<div style={{color:C.amber,fontSize:13,marginBottom:12}}>{plan.unpaid.join(", ")} {plan.unpaid.length===1?"has":"have"} not contributed. Their slots will be marked overdue.</div>}
-        <div style={{color:C.textMid,fontSize:13,marginBottom:20}}>
-          {plan.payout.length>0
-            ?<>{plan.recipientName} gets {fmt(plan.net)}{plan.payout.length>1?`, released in ${plan.payout.length} tranches of about ${fmt(plan.payout[0].amount)}`:" in full"}.</>
-            :"There is nothing to pay out this cycle."}
-          {plan.held>0&&` ${fmt(plan.held)} of the ${fmt(plan.pool)} pool is held for earlier recipients.`}
-          {plan.deduction>0&&` ${fmt(plan.deduction)} is kept back for their outstanding loan.`}
-          {plan.isLast?" This is the final cycle. All held tranches will be settled and the round will be marked complete.":" The next cycle opens automatically."}
-        </div>
-      </>}
-      <div style={{display:"flex",gap:10}}><Btn full variant="danger" disabled={!plan} onClick={async()=>{await act("close_cycle",{p_cycle_id:cycle.id});onClose();}}>Close Cycle</Btn><Btn full variant="ghost" onClick={onClose}>Cancel</Btn></div>
+    <Modal title={`Close cycle ${cycle.number}?`} onClose={onClose}>
+      {error?<Err>{error}</Err>:!plan?<Spinner/>:<div style={{marginBottom:20}}>
+        {plan.unpaid.length>0&&<Err>{plan.unpaid.join(", ")} {plan.unpaid.length===1?"has":"have"} not paid and will be marked overdue.</Err>}
+        {plan.payout.length>0
+          ?<><strong>{plan.recipientName} gets {fmt(plan.net)}{plan.payout.length>1?"":" in full"}.</strong>{plan.payout.length>1&&<> {fmt(plan.payout[0].amount)} now, the rest over {plan.payout.length-1} more tranche{plan.payout.length>2?"s":""}.</>}</>
+          :"There is nothing to pay out this cycle."}
+        {plan.held>0&&` ${fmt(plan.held)} of the ${fmt(plan.pool)} pool is held for earlier recipients.`}
+        {plan.deduction>0&&` ${fmt(plan.deduction)} is kept back for their outstanding loan.`}
+        <p style={{margin:"12px 0 0",color:C.muted}}>{plan.isLast?"This is the last cycle. Everything still held is paid out and the round ends.":"The next cycle opens right away."}</p>
+      </div>}
+      <div style={{display:"flex",gap:10}}><Btn full variant="plain" onClick={onClose}>Cancel</Btn><Btn full disabled={!plan} onClick={async()=>{await act("close_cycle",{p_cycle_id:cycle.id});onClose();}}>Close cycle</Btn></div>
     </Modal>
   );
 }
@@ -1482,46 +1199,24 @@ function PaymentModal({members,cycleSlots,loans,repayLoan,onRecord,onClose}) {
   const describe=o=>[o.owed>0&&o.slot.paid>0?`${fmt(o.slot.paid)} paid, ${fmt(o.owed)} remaining`:"",o.loanLeft>0?`loan: ${fmt(o.loanLeft)} left`:"",!o.owed&&!o.loanLeft?"fully paid":""].filter(Boolean).join(" · ");
 
   return(
-    <Modal title="Record Payment" onClose={onClose}>
+    <Modal title="Record payment" onClose={onClose}>
       <Sel label="Member" value={memberId} onChange={e=>setMemberId(e.target.value)}>
         <option value="">Select member...</option>
         {options.sort((a,b)=>(!a.owed&&!a.loanLeft)-(!b.owed&&!b.loanLeft)).map(o=><option key={o.m.id} value={o.m.id} disabled={!o.owed&&!o.loanLeft}>{o.m.name}{describe(o)&&` (${describe(o)})`}</option>)}
       </Sel>
-
       {both&&<>
         <Sel label="What is this money for?" value={purpose} onChange={e=>setPurpose(e.target.value)}>
           <option value="contribution">Contribution ({fmt(owed)} due)</option>
           <option value="loan">Loan repayment ({fmt(loanLeft)} left)</option>
         </Sel>
-        <div style={{color:C.muted,fontSize:12,margin:"-6px 0 14px"}}>If they paid both together, record each part separately.</div>
+        <div style={{...small,margin:"-8px 0 16px"}}>If they paid both together, record each part separately.</div>
       </>}
-
-      {forLoan&&(
-        <div style={{background:C.accentSoft,border:`1px solid rgba(37,99,235,.25)`,borderRadius:8,padding:"8px 12px",marginBottom:10}}>
-          <div style={{color:C.accent,fontSize:12,fontWeight:600}}>Loan repayment</div>
-          <div style={{color:C.textMid,fontSize:12,marginTop:2}}>{fmt(loan.installment)}/cycle · {fmt(loanLeft)} left. This goes back into the pool and does not count as a contribution.</div>
-        </div>
-      )}
-      {!forLoan&&owed>0&&slot.paid>0&&(
-        <div style={{background:C.accentSoft,border:`1px solid rgba(37,99,235,.25)`,borderRadius:8,padding:"8px 12px",marginBottom:10}}>
-          <div style={{color:C.accent,fontSize:12,fontWeight:600}}>Partial payment on record</div>
-          <div style={{color:C.textMid,fontSize:12,marginTop:2}}>{fmt(slot.paid)} paid · {fmt(owed)} still owed</div>
-        </div>
-      )}
-
-      <Inp
-        label={left>0?`Amount (TZS) — ${fmt(left)} remaining`:"Amount (TZS)"}
-        type="number"
-        placeholder={left>0?fmt(suggested):""}
-        value={amount}
-        onChange={e=>setAmount(e.target.value)}
-      />
-
-      {isPartial&&<div style={{color:C.amber,fontSize:12,marginBottom:10}}>This is a partial payment. The slot will remain pending until the full amount is received.</div>}
-      {isOverpay&&<div style={{color:C.red,fontSize:12,marginBottom:10}}>Amount exceeds what is owed. Please check the figure.</div>}
-
-      <Inp label="M-Pesa Reference (optional)" placeholder="e.g. RFG7X2K9AB" value={ref} onChange={e=>setRef(e.target.value)}/>
-      <Btn full variant="success" onClick={()=>onRecord({memberId,loan:forLoan?loan:null,amount,ref})} disabled={!memberId||!(Number(amount)>0)||isOverpay}>Record</Btn>
+      {forLoan&&<Note>They repay {fmt(loan.installment)} per cycle and have {fmt(loanLeft)} left. This goes back into the pool and does not count as a contribution.</Note>}
+      {!forLoan&&owed>0&&slot.paid>0&&<Note>Already paid {fmt(slot.paid)}. Still owes {fmt(owed)}.</Note>}
+      <Inp label="Amount (TZS)" type="number" placeholder={left>0?String(suggested):""} value={amount} onChange={e=>setAmount(e.target.value)} error={isOverpay?`That is more than the ${fmt(left)} they owe.`:""}/>
+      {isPartial&&<div style={{...small,margin:"-8px 0 16px"}}>This is part of it. They will still owe {fmt(left-Number(amount))}.</div>}
+      <Inp label="M-Pesa reference (optional)" placeholder="e.g. RFG7X2K9AB" value={ref} onChange={e=>setRef(e.target.value)}/>
+      <Btn full onClick={()=>onRecord({memberId,loan:forLoan?loan:null,amount,ref})} disabled={!memberId||!(Number(amount)>0)||isOverpay}>Record</Btn>
     </Modal>
   );
 }
@@ -1531,11 +1226,11 @@ function AddMemberModal({groupId,act,onClose}) {
     try { await act("add_member",{p_group_id:groupId,p_phone:phone}); onClose(); } catch(e){setErr(e.message);}
   }
   return(
-    <Modal title="Add Member" onClose={onClose}>
-      {err&&<div style={{color:C.red,fontSize:13,marginBottom:12}}>{err}</div>}
-      <Inp label="Phone Number" placeholder="0712 345 678" value={phone} onChange={e=>setPhone(e.target.value)}/>
-      <div style={{color:C.muted,fontSize:12,marginBottom:14}}>They will join from the next cycle.</div>
-      <Btn full onClick={handle} disabled={!phone}>Add Member</Btn>
+    <Modal title="Add member" onClose={onClose}>
+      {err&&<Err>{err}</Err>}
+      <Inp label="Phone number" type="tel" placeholder="0712 345 678" value={phone} onChange={e=>setPhone(e.target.value)}/>
+      <div style={{...small,margin:"-8px 0 16px"}}>They need a Glass Box account. They join from the next cycle.</div>
+      <Btn full onClick={handle} disabled={!phone}>Add member</Btn>
     </Modal>
   );
 }
@@ -1545,10 +1240,10 @@ function CreateVoteModal({groupId,act,onClose}) {
     await act("create_vote",{p_group_id:groupId,p_question:q,p_description:desc}); onClose();
   }
   return(
-    <Modal title="Create Vote" onClose={onClose}>
+    <Modal title="Create vote" onClose={onClose}>
       <Inp label="Question" placeholder="What are we deciding?" value={q} onChange={e=>setQ(e.target.value)}/>
-      <Inp label="Details (optional)" placeholder="Context for members..." value={desc} onChange={e=>setDesc(e.target.value)}/>
-      <Btn full onClick={create} disabled={!q.trim()}>Create Vote</Btn>
+      <Inp label="Details (optional)" value={desc} onChange={e=>setDesc(e.target.value)}/>
+      <Btn full onClick={create} disabled={!q.trim()}>Create vote</Btn>
     </Modal>
   );
 }
@@ -1563,22 +1258,16 @@ function LoanRequestModal({group,user,members,loans,pool,act,onClose}) {
   const total=amount?calcTotal(Number(amount),group.interest_rate||0):0;
   const installment=total&&cycles?calcInstallment(total,Number(cycles)):0;
   return(
-    <Modal title="Request a Loan" onClose={onClose}>
-      {hasLoan&&<div style={{color:C.amber,fontSize:13,marginBottom:12}}>You already have an active or pending loan.</div>}
-      {err&&<div style={{color:C.red,fontSize:13,marginBottom:12}}>{err}</div>}
-      <Inp label={`Amount (TZS) — max ${fmt(maxLoan)}`} type="number" placeholder={fmt(maxLoan)} value={amount} onChange={e=>setAmount(e.target.value)} disabled={hasLoan}/>
-      <Sel label="Repay over how many cycles?" value={cycles} onChange={e=>setCycles(e.target.value)} disabled={hasLoan}>
+    <Modal title="Request a loan" onClose={onClose}>
+      {hasLoan&&<Note>You already have a loan or a request waiting.</Note>}
+      {err&&<Err>{err}</Err>}
+      <Inp label={`Amount (TZS), up to ${fmt(maxLoan)}`} type="number" value={amount} onChange={e=>setAmount(e.target.value)} disabled={hasLoan}/>
+      <Sel label="Repay over" value={cycles} onChange={e=>setCycles(e.target.value)} disabled={hasLoan}>
         {[1,2,3,4,5,6].map(n=><option key={n} value={n}>{n} cycle{n>1?"s":""}</option>)}
       </Sel>
       <Inp label="Reason" placeholder="What is this loan for?" value={reason} onChange={e=>setReason(e.target.value)} disabled={hasLoan}/>
-      {Number(amount)>0&&(
-        <div style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:8,padding:"12px 14px",marginBottom:14}}>
-          {[["Principal",fmt(amount),C.text],["Interest",fmt(total-Number(amount)),C.amber],["Total Owed",fmt(total),C.text],["Per Cycle",fmt(installment),C.green]].map(([l,v,c],i)=>(
-            <div key={l} style={{display:"flex",justifyContent:"space-between",marginBottom:i<3?6:0,...(i===2?{borderTop:`1px solid ${C.border}`,paddingTop:8,marginTop:8}:{})}}><span style={{color:C.muted,fontSize:13}}>{l}</span><span style={{color:c,fontSize:13,fontWeight:i>1?700:400}}>{v}</span></div>
-          ))}
-        </div>
-      )}
-      <Btn full onClick={submit} disabled={hasLoan||!(Number(amount)>0)||!reason.trim()}>Submit Request</Btn>
+      {Number(amount)>0&&<Note>You repay {fmt(total)}{total>Number(amount)?`, including ${fmt(total-Number(amount))} interest`:""}. That is {fmt(installment)} per cycle.</Note>}
+      <Btn full onClick={submit} disabled={hasLoan||!(Number(amount)>0)||!reason.trim()}>Send request</Btn>
     </Modal>
   );
 }
@@ -1653,162 +1342,55 @@ function Profile({user,onLogout}) {
   const totalContrib=contribs.reduce((s,c)=>s+c.amount,0);
   const totalReceived=payouts.reduce((s,c)=>s+c.amount,0);
 
+  const groupName=id=>myGroups.find(g=>g.id===id)?.name||"Former group";
+  const waiting=myMembers.filter(m=>m.status==="pending-cycle"), voting=allLoans.filter(l=>l.status==="voting");
   return(
-    <div>
-      <Card style={{marginBottom:20,background:"linear-gradient(135deg,#0c1520,#091020)"}}>
-        <div style={{display:"flex",alignItems:"center",gap:16}}>
-          <div style={{width:50,height:50,borderRadius:"50%",background:C.accentSoft,border:`1px solid rgba(37,99,235,.25)`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:20,color:C.accent,fontWeight:900}}>{user.name.charAt(0).toUpperCase()}</div>
-          <div style={{flex:1}}>
-            <div style={{color:C.text,fontWeight:800,fontSize:17}}>{user.name}</div>
-            <div style={{color:C.muted,fontSize:13,marginTop:2}}>{user.phone} · Member since {fmtD(user.created_at)}</div>
-          </div>
-          <button onClick={onLogout} style={{background:"none",border:`1px solid ${C.border}`,borderRadius:7,padding:"6px 13px",color:C.muted,fontSize:12,cursor:"pointer",fontFamily:"inherit",flexShrink:0}}>Sign out</button>
-        </div>
-      </Card>
+    <div style={{paddingTop:24}}>
+      <Title>{user.name}</Title>
+      <div style={{color:C.muted,marginTop:4}}>+{user.phone}<br/>Member since {fmtD(user.created_at)}</div>
 
-      <div style={{display:"flex",borderBottom:`1px solid ${C.border}`,marginBottom:20}}>
-        {[{id:"overview",label:"Overview"},{id:"activity",label:"Activity"},{id:"security",label:"Security"}].map(t=>(
-          <button key={t.id} onClick={()=>setTab(t.id)} style={{background:"none",border:"none",padding:"10px 16px",fontSize:13,fontWeight:600,color:tab===t.id?C.accent:C.muted,cursor:"pointer",borderBottom:tab===t.id?`2px solid ${C.accent}`:"2px solid transparent",marginBottom:-1,fontFamily:"inherit"}}>{t.label}</button>
+      <div style={{display:"flex",gap:24,borderBottom:`1px solid ${C.border}`,margin:"18px 0 16px"}}>
+        {[["overview","Overview"],["activity","Activity"],["security","Security"]].map(([id,label])=>(
+          <button key={id} onClick={()=>setTab(id)} style={{background:"none",border:"none",padding:"10px 0",fontWeight:600,color:tab===id?C.text:C.muted,cursor:"pointer",borderBottom:`2px solid ${tab===id?C.text:"transparent"}`,marginBottom:-1}}>{label}</button>
         ))}
       </div>
 
       {tab==="overview"&&(
         <div>
-          <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:12,marginBottom:20}}>
-            <Card><div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".05em",textTransform:"uppercase",marginBottom:4}}>Groups</div><div style={{color:C.accent,fontSize:20,fontWeight:800}}>{myGroups.length}</div></Card>
-            <Card><div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".05em",textTransform:"uppercase",marginBottom:4}}>Contributed</div><div style={{color:C.green,fontSize:16,fontWeight:800}}>{fmt(totalContrib)}</div></Card>
-            <Card><div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".05em",textTransform:"uppercase",marginBottom:4}}>Received</div><div style={{color:C.amber,fontSize:16,fontWeight:800}}>{fmt(totalReceived)}</div></Card>
-          </div>
-
-          {/* Pending cycle notice */}
-          {myMembers.filter(m=>m.status==="pending-cycle").map(m=>{
-            const g=myGroups.find(x=>x.id===m.group_id);
-            return g?(
-              <div key={m.id} style={{background:C.amberSoft,border:`1px solid ${C.amber}33`,borderRadius:10,padding:"10px 14px",marginBottom:10,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-                <div>
-                  <div style={{color:C.amber,fontWeight:700,fontSize:13}}>{g.name}</div>
-                  <div style={{color:C.textMid,fontSize:12,marginTop:2}}>You join this group from the next cycle</div>
-                </div>
-                <Badge color={C.amber}>Pending</Badge>
-              </div>
-            ):null;
-          })}
-
-          {/* Active loans */}
-          {activeLoans.length>0&&(
-            <div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".05em",textTransform:"uppercase",marginBottom:10}}>Active Loans</div>
+          <Row title="Paid in" value={fmt(totalContrib)}/>
+          <Row title="Received" value={fmt(totalReceived)}/>
+          <Row title="Groups" value={String(myGroups.length)}/>
+          {waiting.length>0&&<Section title="Joining next cycle">{waiting.map(m=><Row key={m.id} title={groupName(m.group_id)}/>)}</Section>}
+          {(activeLoans.length>0||voting.length>0)&&(
+            <Section title="Loans">
+              {activeLoans.map(loan=><Row key={loan.id} title={groupName(loan.group_id)} sub={loan.reason} value={fmt(loan.total_owed-loan.total_repaid)} note="left to repay"><Bar part={loan.total_repaid} of={loan.total_owed}/><div style={small}>{fmt(loan.total_repaid)} repaid, {fmt(loan.installment)} per cycle</div></Row>)}
+              {voting.map(loan=><Row key={loan.id} title={groupName(loan.group_id)} sub={loan.reason} value={fmt(loan.amount)} note={LOAN_STATUS.voting}/>)}
+            </Section>
           )}
-          {activeLoans.map(loan=>{
-            const g=myGroups.find(x=>x.id===loan.group_id);
-            const progress=loan.total_owed>0?Math.round(loan.total_repaid/loan.total_owed*100):0;
-            return(
-              <Card key={loan.id} style={{marginBottom:10}}>
-                <div style={{display:"flex",justifyContent:"space-between",marginBottom:8}}>
-                  <div><div style={{color:C.text,fontWeight:600,fontSize:13}}>{g?.name}</div><div style={{color:C.muted,fontSize:12}}>{loan.reason}</div></div>
-                  <div style={{textAlign:"right"}}><div style={{color:C.red,fontWeight:700,fontSize:14}}>{fmt(loan.total_owed-loan.total_repaid)}</div><div style={{color:C.muted,fontSize:11}}>remaining</div></div>
-                </div>
-                <div style={{height:4,background:C.surface,borderRadius:2,overflow:"hidden",marginBottom:4}}><div style={{height:"100%",width:`${progress}%`,background:C.green,borderRadius:2}}/></div>
-                <div style={{color:C.muted,fontSize:11}}>{fmt(loan.total_repaid)} repaid · {fmt(loan.installment)}/cycle</div>
-              </Card>
-            );
-          })}
-
-          {/* Voting loans */}
-          {allLoans.filter(l=>l.status==="voting").map(loan=>{
-            const g=myGroups.find(x=>x.id===loan.group_id);
-            return(
-              <Card key={loan.id} style={{marginBottom:10,borderColor:C.amber+"44"}}>
-                <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-                  <div><div style={{color:C.text,fontWeight:600,fontSize:13}}>{g?.name} — Loan Request</div><div style={{color:C.muted,fontSize:12}}>{loan.reason}</div></div>
-                  <div style={{textAlign:"right"}}><div style={{color:C.amber,fontWeight:700,fontSize:14}}>{fmt(loan.amount)}</div><Badge color={C.amber} style={{marginTop:4}}>Voting</Badge></div>
-                </div>
-              </Card>
-            );
-          })}
         </div>
       )}
       {tab==="activity"&&(
         <div>
-          <div style={{color:C.muted,fontSize:12,fontWeight:600,letterSpacing:".05em",textTransform:"uppercase",marginBottom:12}}>Contributions</div>
-          {contribs.length===0?<Card style={{textAlign:"center",color:C.muted,fontSize:14,padding:28,marginBottom:20}}>No contributions yet.</Card>
-          :<Card style={{padding:0,overflow:"hidden",marginBottom:20}}>
-            <table style={{width:"100%",borderCollapse:"collapse"}}>
-              <thead><tr style={{background:C.surface}}>{["Group","Amount","Reference","Date"].map(h=><th key={h} style={{padding:"9px 13px",textAlign:"left",color:C.muted,fontSize:11,fontWeight:700,letterSpacing:".05em",textTransform:"uppercase",borderBottom:`1px solid ${C.border}`}}>{h}</th>)}</tr></thead>
-              <tbody>{contribs.map((c,i)=>{const g=myGroups.find(x=>x.id===c.group_id);return<tr key={c.id} style={{borderBottom:`1px solid ${C.border}`,background:i%2===0?"transparent":C.surface+"80"}}><td style={{padding:"10px 13px",color:C.text,fontSize:13}}>{g?.name||"—"}</td><td style={{padding:"10px 13px",color:C.green,fontWeight:700,fontSize:13}}>+{fmt(c.amount)}</td><td style={{padding:"10px 13px",color:C.muted,fontSize:12,fontFamily:"monospace"}}>{c.mpesa_ref||"—"}</td><td style={{padding:"10px 13px",color:C.muted,fontSize:12}}>{fmtD(c.created_at)}</td></tr>;})}
-              </tbody>
-            </table>
-          </Card>}
-          <div style={{color:C.muted,fontSize:12,fontWeight:600,letterSpacing:".05em",textTransform:"uppercase",marginBottom:12}}>Payouts Received</div>
-          {payouts.length===0?<Card style={{textAlign:"center",color:C.muted,fontSize:14,padding:28,marginBottom:20}}>No payouts yet.</Card>
-          :<Card style={{padding:0,overflow:"hidden",marginBottom:20}}>
-            <table style={{width:"100%",borderCollapse:"collapse"}}>
-              <thead><tr style={{background:C.surface}}>{["Group","Amount","Date"].map(h=><th key={h} style={{padding:"9px 13px",textAlign:"left",color:C.muted,fontSize:11,fontWeight:700,letterSpacing:".05em",textTransform:"uppercase",borderBottom:`1px solid ${C.border}`}}>{h}</th>)}</tr></thead>
-              <tbody>{payouts.map((c,i)=>{const g=myGroups.find(x=>x.id===c.group_id);return<tr key={c.id} style={{borderBottom:`1px solid ${C.border}`,background:i%2===0?"transparent":C.surface+"80"}}><td style={{padding:"10px 13px",color:C.text,fontSize:13}}>{g?.name||"—"}</td><td style={{padding:"10px 13px",color:C.amber,fontWeight:700,fontSize:13}}>+{fmt(c.amount)}</td><td style={{padding:"10px 13px",color:C.muted,fontSize:12}}>{fmtD(c.created_at)}</td></tr>;})}
-              </tbody>
-            </table>
-          </Card>}
-
-          {/* Loan history */}
-          {allLoans.length>0&&(
-            <>
-              <div style={{color:C.muted,fontSize:12,fontWeight:600,letterSpacing:".05em",textTransform:"uppercase",marginBottom:12}}>Loan History</div>
-              {allLoans.map(loan=>{
-                const g=myGroups.find(x=>x.id===loan.group_id);
-                const statusColor={voting:C.amber,active:C.accent,settled:C.green,rejected:C.red};
-                const progress=loan.total_owed>0?Math.round(loan.total_repaid/loan.total_owed*100):0;
-                return(
-                  <Card key={loan.id} style={{marginBottom:10}}>
-                    <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:8}}>
-                      <div>
-                        <div style={{color:C.text,fontWeight:600,fontSize:13}}>{g?.name}</div>
-                        <div style={{color:C.muted,fontSize:12}}>{loan.reason}</div>
-                        <div style={{color:C.muted,fontSize:11,marginTop:2}}>{fmtD(loan.requested_at)}</div>
-                      </div>
-                      <div style={{textAlign:"right"}}>
-                        <div style={{color:C.text,fontWeight:700,fontSize:14}}>{fmt(loan.amount)}</div>
-                        <Badge color={statusColor[loan.status]||C.muted} style={{marginTop:4}}>{loan.status}</Badge>
-                      </div>
-                    </div>
-                    {["active","settled"].includes(loan.status)&&(
-                      <>
-                        <div style={{height:4,background:C.surface,borderRadius:2,overflow:"hidden",marginBottom:4}}><div style={{height:"100%",width:`${progress}%`,background:C.green,borderRadius:2}}/></div>
-                        <div style={{color:C.muted,fontSize:11}}>{fmt(loan.total_repaid)} of {fmt(loan.total_owed)} repaid{loan.status==="settled"?" — fully settled":""}</div>
-                      </>
-                    )}
-                  </Card>
-                );
-              })}
-            </>
-          )}
+          <Section title="Paid in" first>{contribs.length===0?<Empty>Nothing yet.</Empty>:contribs.map(c=><Row key={c.id} title={groupName(c.group_id)} sub={c.mpesa_ref} value={fmt(c.amount)} note={fmtD(c.created_at)}/>)}</Section>
+          <Section title="Received">{payouts.length===0?<Empty>Nothing yet.</Empty>:payouts.map(c=><Row key={c.id} title={groupName(c.group_id)} value={fmt(c.amount)} note={fmtD(c.created_at)}/>)}</Section>
+          {allLoans.length>0&&<Section title="Loans">{allLoans.map(loan=><Row key={loan.id} title={groupName(loan.group_id)} sub={<>{loan.reason}<br/>{fmtD(loan.requested_at)}</>} value={fmt(loan.amount)} note={LOAN_STATUS[loan.status]}/>)}</Section>}
         </div>
       )}
       {tab==="security"&&(
         <div>
-          <Card style={{marginBottom:14}}>
-            <div style={{color:C.text,fontWeight:700,fontSize:14,marginBottom:12}}>Security Status</div>
-            <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:10}}>
-              {[["Hash Chain","Active",C.green],["Supabase Auth","Enabled",C.green],["RLS Policies","Enforced",C.accent],["Email",user.email_verified?"Verified":"Not verified",user.email_verified?C.green:C.amber]].map(([t,v,col])=>(
-                <div key={t} style={{background:col+"10",border:`1px solid ${col}20`,borderRadius:8,padding:"10px 12px"}}><div style={{color:col,fontWeight:700,fontSize:11,letterSpacing:".04em",textTransform:"uppercase",marginBottom:3}}>{t}</div><div style={{color:C.textMid,fontSize:12}}>{v}</div></div>
-              ))}
-            </div>
-          </Card>
-          <Card>
-            <div style={{color:C.text,fontWeight:700,fontSize:14,marginBottom:4}}>Change PIN</div>
-            <div style={{color:C.muted,fontSize:13,marginBottom:14}}>Your PIN is your only authentication method.</div>
-            <Btn size="sm" onClick={()=>setPinModal(true)}>Change PIN</Btn>
-          </Card>
+          <Row title="Email" sub={user.email||"None yet. You need one to start a group."} note={user.email?(user.email_verified?"Confirmed":"Not confirmed"):null}/>
+          <Row title="PIN" sub="The only thing that protects your account. Tell nobody." note={<Link style={{padding:0}} onClick={()=>setPinModal(true)}>Change PIN</Link>}/>
         </div>
       )}
+      {tab!=="activity"&&<div style={{marginTop:24}}><Btn variant="plain" onClick={onLogout}>Sign out</Btn></div>}
 
       {pinModal&&(
         <Modal title="Change PIN" onClose={()=>{setPinModal(false);setPinErr("");setPf({current:"",next:"",confirm:""});}}>
           <PinPad label="Current PIN" value={pf.current} onChange={v=>setPf(f=>({...f,current:v}))}/>
-          <Divider/>
           <PinPad label="New PIN" value={pf.next} onChange={v=>setPf(f=>({...f,next:v}))}/>
-          <Divider/>
-          <PinPad label="Confirm New PIN" value={pf.confirm} onChange={v=>setPf(f=>({...f,confirm:v}))}/>
-          {pinErr&&<div style={{color:C.red,fontSize:12,textAlign:"center",marginBottom:10}}>{pinErr}</div>}
-          <Btn full onClick={changePin} disabled={pf.current.length<4||pf.next.length<4||pf.confirm.length<4} style={{marginTop:10}}>Update PIN</Btn>
+          <PinPad label="New PIN again" value={pf.confirm} onChange={v=>setPf(f=>({...f,confirm:v}))}/>
+          {pinErr&&<Err>{pinErr}</Err>}
+          <Btn full onClick={changePin} disabled={pf.current.length<4||pf.next.length<4||pf.confirm.length<4}>Update PIN</Btn>
         </Modal>
       )}
     </div>
@@ -1845,7 +1427,7 @@ export default function App() {
     return ()=>{ _onSessionExpired = null; };
   },[]);
 
-  if(booting) return <div style={{minHeight:"100vh",background:C.bg,display:"flex",alignItems:"center",justifyContent:"center"}}><Spinner/></div>;
+  if(booting) return <Spinner/>;
 
   if(!user){
     if(authScreen==="landing")return <Landing onLogin={()=>setAuthScreen("login")} onRegister={()=>setAuthScreen("register")}/>;
@@ -1855,9 +1437,9 @@ export default function App() {
 
   const inGroup=view==="group-detail";
   return(
-    <div style={{minHeight:"100vh",background:C.bg,color:C.text,fontFamily:"'Inter','Segoe UI',system-ui,sans-serif"}}>
+    <div>
       {!inGroup&&<Nav view={view} setView={setView}/>}
-      <div style={{maxWidth:inGroup?680:840,margin:"0 auto",padding:inGroup?"0":"28px 18px"}}>
+      <div style={{maxWidth:640,margin:"0 auto",padding:inGroup?0:"0 20px 104px"}}>
         {view==="home"&&<Home user={user} setView={setView} setSelectedGroup={setSelectedGroup}/>}
         {view==="groups"&&<GroupBrowser user={user} setView={setView} setSelectedGroup={setSelectedGroup}/>}
         {view==="create-group"&&<CreateGroup user={user} setView={setView} onUserUpdate={patch=>setUser(u=>({...u,...patch}))} onGroupCreated={id=>{setSelectedGroup(id);setView("group-detail");}}/>}
