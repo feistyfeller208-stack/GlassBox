@@ -6,7 +6,7 @@
 
 Do these in order. Nothing here deletes payments, members, groups or loans.
 
-1. **Prepare the database.** Run `20261224180000_server_functions.sql`. The app that is live now keeps working. It also labels the four example groups in the new app.
+1. **Prepare the database.** Done on 24 December 2026 with `20261224170243_server_functions.sql`. The app that was live before keeps working. It also labels the four example groups in the new app.
 2. **Update the email function, then the app.**
    - Add the function secret `SENDER_EMAIL`: the address Brevo sends from. `BREVO_API_KEY` stays as it is.
    - Deploy `functions/send-email-otp`.
