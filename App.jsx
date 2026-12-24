@@ -4,11 +4,10 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 // SUPABASE CLIENT
 // ─────────────────────────────────────────────────────────────────────────────
 import { createClient } from "@supabase/supabase-js";
+import { calcTotal, calcInstallment, calcCycleEndDate, poolBalance, availablePool, heldTotal, upcomingRecipients, planCycleClose, voteOutcome, buildEntry, verifyChain } from "./ledger.js";
 
 const SUPA_URL = "https://lqxaksgskiltryejhkzx.supabase.co";
 const SUPA_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxxeGFrc2dza2lsdHJ5ZWpoa3p4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzY2OTkzNDUsImV4cCI6MjA5MjI3NTM0NX0.LomF2rKj95NRskD1AYDLCnLM0q6OLQe8SJhz_JZ7JOg";
-
-const supabase = createClient(SUPA_URL, SUPA_KEY);
 
 const headers = { "Content-Type":"application/json", "apikey":SUPA_KEY, "Authorization":`Bearer ${SUPA_KEY}` };
 
@@ -16,18 +15,44 @@ let _token = localStorage.getItem("gb_token") || null;
 let _userId = localStorage.getItem("gb_uid") || null;
 let _onSessionExpired = null;
 
-const authed = () => ({ ...headers, "Authorization": `Bearer ${_token}` });
+// Realtime connects as the signed-in user, so row-level security lets their changes through
+const supabase = createClient(SUPA_URL, SUPA_KEY, { accessToken: async () => _token || SUPA_KEY });
 
 function setSession(session) {
   _token = session?.access_token || null;
   _userId = session?.user?.id || null;
-  if (_token) { localStorage.setItem("gb_token", _token); localStorage.setItem("gb_uid", _userId); }
-  else { localStorage.removeItem("gb_token"); localStorage.removeItem("gb_uid"); }
+  const store = (k,v) => v ? localStorage.setItem(k,v) : localStorage.removeItem(k);
+  store("gb_token", _token); store("gb_uid", _userId); store("gb_refresh", session?.refresh_token);
 }
 
-async function sbFetch(path, opts = {}) {
-  const res = await fetch(`${SUPA_URL}/rest/v1/${path}`, { headers: { ...headers, ...(opts.headers||{}) }, ...opts });
-  if (res.status === 401) { setSession(null); if (_onSessionExpired) _onSessionExpired(); throw new Error("Session expired. Please sign in again."); }
+// Access tokens last an hour. Swap the refresh token for a new session, once at a time.
+// Resolves false when the session is really over, throws when the server can't be reached.
+let _refreshing = null;
+function refreshSession() {
+  if (!_refreshing) _refreshing = (async () => {
+    const refresh_token = localStorage.getItem("gb_refresh");
+    if (!refresh_token) return false;
+    const res = await fetch(`${SUPA_URL}/auth/v1/token?grant_type=refresh_token`, { method:"POST", headers:{ "Content-Type":"application/json", "apikey":SUPA_KEY }, body:JSON.stringify({ refresh_token }) });
+    if (res.ok) { setSession(await res.json()); return true; }
+    if (res.status >= 500 || res.status === 429) throw new Error("Could not reach the server. Try again.");
+    return false;
+  })().finally(() => { _refreshing = null; });
+  return _refreshing;
+}
+
+// Fetch as the signed-in user, renewing an expired session first if needed
+async function authFetch(url, opts = {}) {
+  const send = () => fetch(url, { ...opts, headers:{ ...headers, ...opts.headers, "Authorization":`Bearer ${_token}` } });
+  const expired = res => res.status === 401 || (res.status === 403 && url.includes("/auth/v1/"));
+  let res = await send();
+  if (expired(res) && await refreshSession()) res = await send();
+  if (expired(res)) { setSession(null); if (_onSessionExpired) _onSessionExpired(); throw new Error("Session expired. Please sign in again."); }
+  return res;
+}
+
+async function sbFetch(path, { auth=false, ...opts } = {}) {
+  const url = `${SUPA_URL}/rest/v1/${path}`;
+  const res = auth ? await authFetch(url, opts) : await fetch(url, { ...opts, headers:{ ...headers, ...opts.headers } });
   if (!res.ok) { const e = await res.json().catch(()=>({})); throw new Error(e.message || res.statusText); }
   if (res.status === 204) return null;
   return res.json();
@@ -40,48 +65,36 @@ async function sbAuth(path, body) {
   return data;
 }
 
+const PAGE = 1000; // Supabase returns at most this many rows per request
 const db = {
-  select: (table, query="") => sbFetch(`${table}?${query}`, { headers: authed() }),
-  insert: (table, data) => sbFetch(`${table}`, { method:"POST", headers:{ ...authed(), "Prefer":"return=representation" }, body:JSON.stringify(data) }),
-  update: (table, query, data) => sbFetch(`${table}?${query}`, { method:"PATCH", headers:{ ...authed(), "Prefer":"return=representation" }, body:JSON.stringify(data) }),
-  delete: (table, query) => sbFetch(`${table}?${query}`, { method:"DELETE", headers:{ ...authed() } }),
+  select: (table, query="") => sbFetch(`${table}?${query}`, { auth:true }),
+  // For ledgers that must be complete. The query needs a stable order.
+  selectAll: async (table, query) => {
+    const all = [];
+    for (let offset=0;; offset+=PAGE) {
+      const rows = await db.select(table, `${query}&limit=${PAGE}&offset=${offset}`);
+      all.push(...rows);
+      if (rows.length < PAGE) return all;
+    }
+  },
+  insert: (table, data) => sbFetch(`${table}`, { auth:true, method:"POST", headers:{ "Prefer":"return=representation" }, body:JSON.stringify(data) }),
+  update: (table, query, data) => sbFetch(`${table}?${query}`, { auth:true, method:"PATCH", headers:{ "Prefer":"return=representation" }, body:JSON.stringify(data) }),
+  delete: (table, query) => sbFetch(`${table}?${query}`, { auth:true, method:"DELETE" }),
 };
 
-// Real-time using official Supabase client — this is reliable
-function subscribe(table, groupId, callback) {
-  const channel = supabase
-    .channel(`${table}-${groupId}`)
-    .on("postgres_changes", {
-      event: "*",
-      schema: "public",
-      table: table,
-      filter: `group_id=eq.${groupId}`,
-    }, callback)
-    .subscribe();
-  return () => supabase.removeChannel(channel);
-}
+const allContributions = groupId => db.selectAll("contributions", `group_id=eq.${groupId}&order=created_at.desc,id.desc`);
 
-// ─────────────────────────────────────────────────────────────────────────────
-// SECURITY ENGINE — SHA-256 hash chain
-// ─────────────────────────────────────────────────────────────────────────────
-async function sha256(msg) {
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(msg));
-  return Array.from(new Uint8Array(buf)).map(b=>b.toString(16).padStart(2,"0")).join("");
-}
-async function hashRecord(r, prev) { return sha256(JSON.stringify({...r, prev})); }
-async function buildEntry(action, data, prevHash, userId, userName, groupId, description) {
-  const e = { action, data, user_id:userId, user_name:userName, group_id:groupId, description, prev_hash:prevHash };
-  e.hash = await hashRecord(e, prevHash);
-  return e;
-}
-async function verifyChain(log) {
-  if (!log?.length) return true;
-  for (let i=0; i<log.length; i++) {
-    const { hash, ...rest } = log[i];
-    const p = i===0 ? "GENESIS" : log[i-1].hash;
-    if (await hashRecord(rest, p) !== hash) return false;
-  }
-  return true;
+// Calls back once after a burst of changes to any of the given [table, filter] pairs.
+// One channel per table, so a table without realtime enabled does not block the others.
+let _channelSeq = 0;
+function subscribe(tables, callback) {
+  let timer = null;
+  const changed = () => { clearTimeout(timer); timer = setTimeout(callback, 400); };
+  const channels = tables.map(([table, filter]) => supabase
+    .channel(`${table}-${++_channelSeq}`)
+    .on("postgres_changes", { event:"*", schema:"public", table, filter }, changed)
+    .subscribe());
+  return () => { clearTimeout(timer); channels.forEach(c => supabase.removeChannel(c)); };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -100,20 +113,19 @@ const fmtAge = iso => {
   if(hrs>0)return hrs+"h ago";
   return Math.floor(diff/60000)+"m ago";
 };
-const cleanPhone = p => p.replace(/\s+/g,"").replace(/^0/,"255");
-const calcTotal = (amt,rate) => Math.round(amt*(1+rate/100));
-const calcInstallment = (total,cycles) => Math.ceil(total/cycles);
-const calcCycleEndDate = (startDate, schedule) => {
-  const d = new Date(startDate);
-  if(schedule==="weekly") d.setDate(d.getDate()+7);
-  else d.setMonth(d.getMonth()+1); // monthly
-  return d.toISOString();
+const cleanPhone = p => p.replace(/\s+/g,"").replace(/^\+/,"").replace(/^0/,"255");
+const dueSoon = iso => new Date(iso).getTime() - Date.now() <= 2*86400000;
+const dueLabel = iso => {
+  const end = new Date(iso);
+  if(end.toDateString()===new Date().toDateString())return "Closes today";
+  const diff = end.getTime() - Date.now();
+  return diff<0?"Closing overdue":Math.ceil(diff/86400000)+"d left";
 };
-const daysUntil = iso => {
-  if(!iso)return null;
-  const diff = new Date(iso).getTime() - Date.now();
-  if(diff<0)return 0;
-  return Math.ceil(diff/86400000);
+// Adds newly fetched messages to the ones on screen, oldest first
+const mergeMessages = (prev,rows) => {
+  const seen = new Set(prev.map(m=>m.id));
+  const fresh = rows.filter(m=>!seen.has(m.id));
+  return fresh.length?[...prev,...fresh].sort((a,b)=>a.created_at<b.created_at?-1:a.created_at>b.created_at?1:0):prev;
 };
 
 async function getLastHash(groupId) {
@@ -123,12 +135,6 @@ async function getLastHash(groupId) {
 
 async function sysMsg(groupId, text) {
   await db.insert("messages", { group_id:groupId, user_id:_userId, user_name:"System", text, system:true });
-}
-
-function poolBalance(contributions, groupId) {
-  const inn = contributions.filter(c=>c.group_id===groupId&&c.type==="contribution").reduce((s,c)=>s+c.amount,0);
-  const out = contributions.filter(c=>c.group_id===groupId&&["payout","tranche-release","loan-disbursement"].includes(c.type)).reduce((s,c)=>s+c.amount,0);
-  return inn - out;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -169,10 +175,21 @@ const Sel=({label,children,...p})=>(
   </div>
 );
 const Btn=({children,variant="primary",onClick,style={},disabled,full,size="md"})=>{
+  // While an async action runs the button is off, so a double tap can't record money twice
+  const [busy,setBusy]=useState(false); const running=useRef(false);
+  async function click(e){
+    if(running.current)return;
+    const result=onClick?.(e);
+    if(!result?.then)return;
+    running.current=true;setBusy(true);
+    try{await result;}catch(err){console.error(err);alert(err.message||"Something went wrong. Try again.");}
+    running.current=false;setBusy(false);
+  }
+  const off=disabled||busy;
   const pad=size==="sm"?"6px 12px":size==="lg"?"13px 28px":"9px 18px";
   const fs=size==="sm"?12:size==="lg"?15:13;
   const v={primary:{background:C.accent,color:"#fff",border:"none"},success:{background:C.green,color:"#fff",border:"none"},danger:{background:C.red,color:"#fff",border:"none"},ghost:{background:"transparent",color:C.textMid,border:`1px solid ${C.border}`},subtle:{background:C.accentSoft,color:C.accent,border:`1px solid rgba(37,99,235,.25)`}};
-  return <button onClick={onClick} disabled={disabled} style={{borderRadius:8,padding:pad,fontWeight:600,fontSize:fs,cursor:disabled?"not-allowed":"pointer",opacity:disabled?.45:1,fontFamily:"inherit",width:full?"100%":"auto",...v[variant],...style}}>{children}</button>;
+  return <button onClick={click} disabled={off} style={{borderRadius:8,padding:pad,fontWeight:600,fontSize:fs,cursor:off?"not-allowed":"pointer",opacity:off?.45:1,fontFamily:"inherit",width:full?"100%":"auto",...v[variant],...style}}>{children}</button>;
 };
 const Badge=({color,children,style={}})=>(
   <span style={{background:color+"18",color,border:`1px solid ${color}28`,borderRadius:4,padding:"2px 8px",fontSize:11,fontWeight:700,letterSpacing:".04em",textTransform:"uppercase",...style}}>{children}</span>
@@ -266,8 +283,8 @@ function Register({onSuccess,onBack}) {
       setSession(signinData);
       // Step 3: create profile
       const profile = { id:signinData.user.id, name:form.name.trim(), phone:cleanPhone(form.phone), role:"member" };
-      await db.insert("profiles", profile);
-      onSuccess(profile);
+      const [saved] = await db.insert("profiles", profile);
+      onSuccess(saved||profile);
     } catch(e) {
       const msg = (e.message||"").toLowerCase();
       if(msg.includes("confirm") || msg.includes("email not confirmed")) {
@@ -315,6 +332,7 @@ function Login({onSuccess,onBack}) {
       setSession(data);
       const profiles = await db.select("profiles", `id=eq.${data.user.id}`);
       const profile = profiles[0];
+      if (!profile) throw new Error("No profile");
       onSuccess(profile);
     } catch(e) { setErr("Incorrect PIN or account not found."); setPin(""); setLoading(false); }
   }
@@ -470,16 +488,17 @@ function Home({user,setView,setSelectedGroup}) {
   const [myGroups,setMyGroups]=useState([]);
   const [stats,setStats]=useState({contributed:0,received:0});
   const [loading,setLoading]=useState(true);
+  const [failed,setFailed]=useState(false);
 
   async function loadData() {
     try {
       const mems = await db.select("members",`user_id=eq.${user.id}&status=neq.removed&select=group_id`);
       const gids = mems.map(m=>m.group_id);
-      if (!gids.length) { setMyGroups([]); setLoading(false); return; }
+      if (!gids.length) { setMyGroups([]); setFailed(false); setLoading(false); return; }
       const groups = await db.select("groups",`id=in.(${gids.join(",")})&order=created_at.desc`);
       const cycles = await db.select("cycles",`group_id=in.(${gids.join(",")})&status=eq.open`);
       const slots = cycles.length ? await db.select("slots",`cycle_id=in.(${cycles.map(c=>c.id).join(",")})`) : [];
-      const contribs = await db.select("contributions",`group_id=in.(${gids.join(",")})&select=amount,type,group_id`);
+      const contribs = await db.selectAll("contributions",`group_id=in.(${gids.join(",")})&select=amount,type,group_id&order=id`);
       const enriched = groups.map(g=>{
         const cycle = cycles.find(c=>c.group_id===g.id);
         const gSlots = slots.filter(s=>s.cycle_id===cycle?.id);
@@ -491,18 +510,20 @@ function Home({user,setView,setSelectedGroup}) {
       const contributed = myM.reduce((s,m)=>s+m.total_contributed,0);
       const received = myM.reduce((s,m)=>s+m.total_received,0);
       setStats({contributed,received});
-    } catch(e) { console.error(e); }
+      setFailed(false);
+    } catch(e) { console.error(e); setFailed(true); }
     setLoading(false);
   }
 
   useEffect(()=>{ loadData(); },[user.id]);
 
-  // Realtime — refresh when contributions or cycles change
+  // Realtime — refresh when contributions or cycles change in my groups
+  const groupIds = myGroups.map(g=>g.id).sort().join(",");
   useEffect(()=>{
-    const unsub1 = subscribe("contributions","",()=>loadData());
-    const unsub2 = subscribe("cycles","",()=>loadData());
-    return ()=>{ unsub1(); unsub2(); };
-  },[]);
+    if(!groupIds)return;
+    const mine = `group_id=in.(${groupIds})`;
+    return subscribe([["contributions",mine],["cycles",mine]], loadData);
+  },[groupIds]);
 
   if(loading) return <Spinner/>;
   return (
@@ -520,14 +541,16 @@ function Home({user,setView,setSelectedGroup}) {
         <div style={{color:C.muted,fontSize:12,fontWeight:600,letterSpacing:".05em",textTransform:"uppercase"}}>My Groups</div>
         <Btn size="sm" variant="subtle" onClick={()=>setView("create-group")}>New Group</Btn>
       </div>
-      {myGroups.length===0
+      {failed&&myGroups.length===0
+        ?<Card style={{textAlign:"center",padding:40}}><div style={{color:C.muted,fontSize:14,marginBottom:16}}>Your groups could not be loaded.</div><Btn onClick={loadData}>Try Again</Btn></Card>
+        :myGroups.length===0
         ?<Card style={{textAlign:"center",padding:40}}><div style={{color:C.muted,fontSize:14,marginBottom:16}}>You are not in any groups yet.</div><Btn onClick={()=>setView("create-group")}>Create a Group</Btn></Card>
         :myGroups.map(g=>(
           <Card key={g.id} onClick={()=>{setSelectedGroup(g.id);setView("group-detail");}} style={{marginBottom:10,cursor:"pointer"}}>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:10}}>
               <div>
                 <div style={{color:C.text,fontWeight:700,fontSize:15,marginBottom:3}}>{g.name}</div>
-                <div style={{color:C.muted,fontSize:12}}>{g.payoutSchedule}{g.cycle?` · Cycle ${g.cycle.number}`:""}</div>
+                <div style={{color:C.muted,fontSize:12}}>{g.payout_schedule}{g.cycle?` · Cycle ${g.cycle.number}`:""}</div>
               </div>
               <div style={{textAlign:"right"}}>
                 <div style={{color:g.status==="round-complete"?C.green:C.text,fontWeight:800,fontSize:16}}>{fmt(g.pool)}</div>
@@ -609,7 +632,7 @@ function GroupBrowser({user,setView,setSelectedGroup}) {
 // ─────────────────────────────────────────────────────────────────────────────
 // CREATE GROUP
 // ─────────────────────────────────────────────────────────────────────────────
-function CreateGroup({user,setView,onGroupCreated}) {
+function CreateGroup({user,setView,onGroupCreated,onUserUpdate}) {
   const [otp,setOtp]=useState("");
   const [form,setForm]=useState({name:"",contributionAmount:"",payoutSchedule:"monthly",payoutPercent:"25",interestRate:"10",maxLoanMultiplier:"2",description:""});
   const [loading,setLoading]=useState(false);
@@ -623,9 +646,8 @@ function CreateGroup({user,setView,onGroupCreated}) {
   if(!email.trim()||!email.includes("@")){setEmailErr("Enter a valid email address.");return;}
   setLoading(true);setEmailErr("");
   try{
-    const res=await fetch(SUPA_URL+"/functions/v1/send-email-otp",{
+    const res=await authFetch(SUPA_URL+"/functions/v1/send-email-otp",{
       method:"POST",
-      headers:{"Content-Type":"application/json","Authorization":"Bearer "+_token},
       body:JSON.stringify({email:email.trim(),user_id:user.id}),
     });
     if(!res.ok){const e=await res.json();throw new Error(e.error||"Failed to send code.");}
@@ -647,6 +669,7 @@ function CreateGroup({user,setView,onGroupCreated}) {
       setEmailErr("Code expired. Send a new one.");setLoading(false);return;
     }
     await db.update("profiles","id=eq."+user.id,{email_verified:true,email_otp:null,email_otp_expires_at:null});
+    onUserUpdate({email_verified:true,email:profile.email||email.trim()});
     setEmailStep(false);
   }catch(e){setEmailErr(e.message);}
   setLoading(false);
@@ -684,7 +707,7 @@ function CreateGroup({user,setView,onGroupCreated}) {
   );
 
   async function create() {
-    if(!form.name||!form.contributionAmount)return;
+    if(!form.name||!(Number(form.contributionAmount)>0))return;
     setLoading(true);
     try {
       // 1. Insert group
@@ -745,7 +768,7 @@ function CreateGroup({user,setView,onGroupCreated}) {
           <option value="0">No limit</option>
         </Sel>
         <Inp label="Description (optional)" placeholder="Purpose of this group" value={form.description} onChange={set("description")}/>
-        <Btn full onClick={create} disabled={!form.name||!form.contributionAmount||loading}>{loading?"Creating...":"Create Group"}</Btn>
+        <Btn full onClick={create} disabled={!form.name||!(Number(form.contributionAmount)>0)||loading}>{loading?"Creating...":"Create Group"}</Btn>
       </Card>
     </div>
   );
@@ -764,7 +787,7 @@ function GroupDetail({user,groupId,setView}) {
   const [loans,setLoans]=useState([]);
   const [votes,setVotes]=useState([]);
   const [messages,setMessages]=useState([]);
-  const [msgOffset,setMsgOffset]=useState(0);
+  const [served,setServed]=useState([]); // recipients of this round's closed cycles
   const [hasMoreMsgs,setHasMoreMsgs]=useState(false);
   const [loadingMore,setLoadingMore]=useState(false);
   const [panel,setPanel]=useState(null);
@@ -773,6 +796,21 @@ function GroupDetail({user,groupId,setView}) {
   const [text,setText]=useState("");
   const [loading,setLoading]=useState(true);
   const bottomRef=useRef(null);
+  const historyReady=useRef(false);
+
+  // The newest messages, added to whatever is already on screen
+  async function refreshMessages() {
+    const rows=(await db.select("messages",`group_id=eq.${groupId}&order=created_at.desc&limit=51`))||[];
+    if(!historyReady.current){historyReady.current=true;setHasMoreMsgs(rows.length>50);}
+    setMessages(prev=>mergeMessages(prev,rows.slice(0,50)));
+  }
+
+  async function loadServed(cycle) {
+    if(!cycle||cycle.number<2)return [];
+    // Cycle numbers restart each round, so this round is the last (number - 1) closed cycles
+    const rows=await db.select("cycles",`group_id=eq.${groupId}&status=eq.closed&order=closed_at.desc.nullslast&limit=${cycle.number-1}`);
+    return rows.map(c=>c.recipient_id);
+  }
 
   async function loadAll() {
     try {
@@ -780,67 +818,54 @@ function GroupDetail({user,groupId,setView}) {
       if(!g){setLoading(false);return;}
       setGroup(g);
 
-      // Fetch all data in parallel — each call wrapped individually so one failure does not block others
+      // Fetch in parallel. If one request fails, keep what is on screen rather than showing it as empty.
+      const failed = e=>{console.error("load error:",e);return null;};
       const [mems,cycles] = await Promise.all([
-        db.select("members",`group_id=eq.${groupId}&order=joined_at.asc`).catch(()=>[]),
-        db.select("cycles",`group_id=eq.${groupId}&status=eq.open&limit=1`).catch(()=>[]),
+        db.select("members",`group_id=eq.${groupId}&order=joined_at.asc`).catch(failed),
+        db.select("cycles",`group_id=eq.${groupId}&status=eq.open&limit=1`).catch(failed),
       ]);
-      setMembers(mems||[]);
-      const cycle = cycles?.[0]||null;
+      if(mems)setMembers(mems);
+      const cycle = cycles?cycles[0]||null:activeCycle;
       setActiveCycle(cycle);
 
-      const [sl,contribs,tr,ls,vs,msgs] = await Promise.all([
-        cycle ? db.select("slots",`cycle_id=eq.${cycle.id}&order=created_at.asc`).catch(()=>[]) : Promise.resolve([]),
-        db.select("contributions",`group_id=eq.${groupId}&order=created_at.desc`).catch(()=>[]),
-        db.select("tranches",`group_id=eq.${groupId}&order=created_at.desc`).catch(()=>[]),
-        db.select("loans",`group_id=eq.${groupId}&order=requested_at.desc`).catch(()=>[]),
-        db.select("votes",`group_id=eq.${groupId}&order=created_at.desc`).catch(()=>[]),
-        db.select("messages",`group_id=eq.${groupId}&order=created_at.desc&limit=51`).catch(()=>[]),
+      const [sl,sv,contribs,tr,ls,vs] = await Promise.all([
+        cycle ? db.select("slots",`cycle_id=eq.${cycle.id}&order=created_at.asc`).catch(failed) : [],
+        loadServed(cycle).catch(failed),
+        allContributions(groupId).catch(failed),
+        db.select("tranches",`group_id=eq.${groupId}&order=created_at.desc`).catch(failed),
+        db.select("loans",`group_id=eq.${groupId}&order=requested_at.desc`).catch(failed),
+        db.select("votes",`group_id=eq.${groupId}&order=created_at.desc`).catch(failed),
+        refreshMessages().catch(failed),
       ]);
-      setCycleSlots(sl||[]); setContribs(contribs||[]); setTranches(tr||[]);
-      setLoans(ls||[]); setVotes(vs||[]);
-      // msgs fetched desc limit 51 — reverse for display, check if more exist
-      const msgArr=msgs||[];
-      setHasMoreMsgs(msgArr.length>50);
-      setMessages([...msgArr.slice(0,50)].reverse());
-      setMsgOffset(50);
+      if(sl)setCycleSlots(sl); if(sv)setServed(sv); if(contribs)setContribs(contribs);
+      if(tr)setTranches(tr); if(ls)setLoans(ls); if(vs)setVotes(vs);
     } catch(e){console.error("loadAll error:",e);}
     setLoading(false);
   }
 
   useEffect(()=>{ loadAll(); },[groupId]);
-  useEffect(()=>{ bottomRef.current?.scrollIntoView({behavior:"smooth"}); },[messages.length]);
+  const newestId=messages[messages.length-1]?.id;
+  useEffect(()=>{ bottomRef.current?.scrollIntoView({behavior:"smooth"}); },[newestId]);
 
-  //Real-time message subscription
+  // Poll for new messages
   useEffect(()=>{
-  let active=true;
-  const poll=async()=>{
-    if(!active)return;
-    try{
-      const rows=await db.select("messages","group_id=eq."+groupId+"&order=created_at.desc&limit=51");
-      if(!active)return;
-      setHasMoreMsgs((rows||[]).length>50);
-      setMessages([...(rows||[]).slice(0,50)].reverse());
-    }catch(e){}
-  };
-  poll();
-  const t=setInterval(poll,3000);
-  return()=>{active=false;clearInterval(t);};
-},[groupId]);
-
-  // Real-time for contributions, slots, and group — properly cleaned up on unmount
-  useEffect(()=>{
-    let active = true;
-    const safeLoad = () => { if(active) loadAll(); };
-    const u1=subscribe("contributions","group_id=eq."+groupId, safeLoad);
-    const u2=subscribe("slots","group_id=eq."+groupId, safeLoad);
-    const u3=subscribe("groups","id=eq."+groupId, safeLoad);
-    const u4=subscribe("loans","group_id=eq."+groupId, safeLoad);
-    const u5=subscribe("votes","group_id=eq."+groupId, safeLoad);
-    return ()=>{ active=false; u1();u2();u3();u4();u5(); };
+    const t=setInterval(()=>refreshMessages().catch(()=>{}),3000);
+    return ()=>clearInterval(t);
   },[groupId]);
 
-  if(loading||!group) return <Spinner/>;
+  // Realtime for payments, slots, loans, votes and the group itself
+  useEffect(()=>{
+    const mine="group_id=eq."+groupId;
+    return subscribe([["contributions",mine],["slots",mine],["loans",mine],["votes",mine],["groups","id=eq."+groupId]], ()=>loadAll());
+  },[groupId]);
+
+  if(loading) return <Spinner/>;
+  if(!group) return (
+    <div style={{textAlign:"center",padding:48}}>
+      <div style={{color:C.text,fontWeight:600,fontSize:14,marginBottom:16}}>This group could not be loaded.</div>
+      <div style={{display:"flex",gap:10,justifyContent:"center"}}><Btn onClick={loadAll}>Try Again</Btn><Btn variant="ghost" onClick={()=>setView("groups")}>Back to Groups</Btn></div>
+    </div>
+  );
 
   const isAdmin = group.admin_id===user.id;
   const isMember = !!members.find(m=>m.user_id===user.id&&m.status!=="removed");
@@ -849,32 +874,41 @@ function GroupDetail({user,groupId,setView}) {
   const paidSlots = cycleSlots.filter(s=>s.status==="paid");
   const pool = poolBalance(contributions,groupId);
   const heldTranches = tranches.filter(t=>t.status==="held");
+  const closePlan = activeCycle&&planCycleClose({group,cycle:activeCycle,members,slots:cycleSlots,contributions,tranches,loans,served});
 
   async function loadEarlierMessages() {
     if(!hasMoreMsgs||loadingMore)return;
     setLoadingMore(true);
     try {
-      const older = await db.select("messages","group_id=eq."+groupId+"&order=created_at.desc&limit=51&offset="+msgOffset);
-      const arr = older||[];
-      setHasMoreMsgs(arr.length>50);
-      setMessages(prev=>[...[...arr.slice(0,50)].reverse(),...prev]);
-      setMsgOffset(o=>o+50);
+      // Page back from the oldest message on screen. It comes back too, and the merge drops it.
+      const older = (await db.select("messages",`group_id=eq.${groupId}&created_at=lte.${encodeURIComponent(messages[0].created_at)}&order=created_at.desc&limit=51`))||[];
+      setHasMoreMsgs(older.length>50);
+      setMessages(prev=>mergeMessages(prev,older));
     } catch(e){console.error(e);}
     setLoadingMore(false);
   }
 
   async function sendMessage() {
-    if(!text.trim())return;
-    await db.insert("messages",{group_id:groupId,user_id:user.id,user_name:user.name,text:text.trim(),system:false});
-    setText("");
+    const body=text.trim();
+    if(!body)return;
+    setText(""); // clear first, so a second Enter does not send it twice
+    try {
+      await db.insert("messages",{group_id:groupId,user_id:user.id,user_name:user.name,text:body,system:false});
+      await refreshMessages();
+    } catch(e){setText(t=>t||body);alert("Message not sent: "+e.message);}
   }
 
   async function recordPayment(memberId,amount,mpesaRef) {
-    const member=members.find(m=>m.id===memberId);
-    const slot=cycleSlots.find(s=>s.member_id===memberId);
-    if(!member||!amount)return;
     const amt=Number(amount);
-    const alreadyPaid=slot?.paid||0;
+    if(!(amt>0)||!activeCycle)return;
+    // Read the current figures, not the ones on screen
+    const [[member],[slot]]=await Promise.all([
+      db.select("members",`id=eq.${memberId}`),
+      db.select("slots",`cycle_id=eq.${activeCycle.id}&member_id=eq.${memberId}`),
+    ]);
+    if(!member||!slot)throw new Error("This member has no payment due this cycle.");
+    if(amt>group.contribution_amount-(slot.paid||0)){await loadAll();throw new Error("Amount exceeds what is still owed.");}
+    const alreadyPaid=slot.paid||0;
     const newTotalPaid=alreadyPaid+amt;
     const isFullyPaid=newTotalPaid>=(group?.contribution_amount||0);
 
@@ -882,7 +916,7 @@ function GroupDetail({user,groupId,setView}) {
     await db.insert("contributions",{group_id:groupId,member_id:member.id,user_id:member.user_id,member_name:member.name,amount:amt,type:"contribution",cycle_id:activeCycle?.id,mpesa_ref:mpesaRef||null});
 
     // Update slot — mark paid only when full amount received
-    if(slot) await db.update("slots",`id=eq.${slot.id}`,{
+    await db.update("slots",`id=eq.${slot.id}`,{
       paid:newTotalPaid,
       status:isFullyPaid?"paid":"pending",
       paid_at:isFullyPaid?now():null
@@ -910,7 +944,7 @@ function GroupDetail({user,groupId,setView}) {
     const allFullyPaid=freshSlots.every(s=>s.status==="paid");
     if(allFullyPaid) await db.insert("messages",{group_id:groupId,user_id:user.id,user_name:"System",text:"All members have fully contributed this cycle.",system:true});
 
-    setModal(null); loadAll();
+    await loadAll(); setModal(null);
   }
 
   async function addMember(phone) {
@@ -920,7 +954,8 @@ function GroupDetail({user,groupId,setView}) {
     const target=profiles[0];
     if(members.find(m=>m.user_id===target.id&&m.status!=="removed"))return "Already a member.";
     const [member]=await db.insert("members",{group_id:groupId,user_id:target.id,name:target.name,phone:target.phone,status:"pending-cycle",total_contributed:0,total_received:0});
-    const updQueue=[...group.recipient_queue,member.id];
+    // Last in line for this round, but ahead of members who have already had their turn
+    const updQueue=[...group.recipient_queue.filter(id=>!served.includes(id)),member.id,...group.recipient_queue.filter(id=>served.includes(id))];
     await db.update("groups","id=eq."+groupId,{
       recipient_queue:updQueue,
       member_count:(group.member_count||1)+1,
@@ -933,118 +968,86 @@ function GroupDetail({user,groupId,setView}) {
   }
 
   async function closeCycle() {
+    // Work from fresh data only. If any of it can't be read, this stops before money moves.
+    const [[g],[cycle],mems,slots,contribs,held,activeLoans,servedIds]=await Promise.all([
+      db.select("groups",`id=eq.${groupId}`),
+      db.select("cycles",`id=eq.${activeCycle.id}&status=eq.open`),
+      db.select("members",`group_id=eq.${groupId}`),
+      db.select("slots",`cycle_id=eq.${activeCycle.id}`),
+      allContributions(groupId),
+      db.select("tranches",`group_id=eq.${groupId}&status=eq.held`),
+      db.select("loans",`group_id=eq.${groupId}&status=eq.active`),
+      loadServed(activeCycle),
+    ]);
+    if(!g||!cycle){await loadAll();setModal(null);throw new Error("This cycle is already closed.");}
+    const plan=planCycleClose({group:g,cycle,members:mems,slots,contributions:contribs,tranches:held,loans:activeLoans,served:servedIds});
+    const {recipient,payout}=plan;
+    const memberOf=id=>mems.find(m=>m.id===id);
+    const say=text=>db.insert("messages",{group_id:groupId,user_id:user.id,user_name:"System",text,system:true});
+    const recordOut=(member,amount,type,extra)=>db.insert("contributions",{group_id:groupId,member_id:member.id,user_id:member.user_id,member_name:member.name,amount,type,cycle_id:cycle.id,...extra});
+
     // Mark pending slots overdue
-    const pendingSlots=cycleSlots.filter(s=>s.status==="pending");
+    const pendingSlots=slots.filter(s=>s.status==="pending");
     for(const s of pendingSlots) await db.update("slots",`id=eq.${s.id}`,{status:"overdue"});
-    if(pendingSlots.length>0) await db.insert("messages",{group_id:groupId,user_id:user.id,user_name:"System",text:`Closing Cycle ${activeCycle.number}. Members who did not contribute: ${pendingSlots.map(s=>s.member_name).join(", ")}.`,system:true});
+    if(pendingSlots.length>0) await say(`Closing Cycle ${cycle.number}. Members who did not contribute: ${pendingSlots.map(s=>s.member_name).join(", ")}.`);
 
     // Activate pending-cycle members
-    const pendingMembers=members.filter(m=>m.status==="pending-cycle");
-    for(const m of pendingMembers) await db.update("members",`id=eq.${m.id}`,{status:"active"});
+    for(const m of mems.filter(m=>m.status==="pending-cycle")) await db.update("members",`id=eq.${m.id}`,{status:"active"});
 
-    const cycleNum=activeCycle.number;
-    const totalCycles=group.recipient_queue.length;
-    const isLastCycle=cycleNum>=totalCycles;
-    const currentPool=poolBalance(contributions,groupId);
-    const recipientMember=members.find(m=>m.id===activeCycle.recipient_id);
-    const totalTranches=group.payout_percent===100?1:group.payout_percent===50?2:4;
-
-    // Apply loan deduction to payout
-    const activeLoan=loans.find(l=>l.member_id===activeCycle.recipient_id&&l.status==="active");
-    let netPayout=currentPool;
-    if(activeLoan){
-      const remaining=activeLoan.total_owed-activeLoan.total_repaid;
-      const deduction=Math.min(remaining,currentPool);
-      netPayout=currentPool-deduction;
-      const newRepaid=activeLoan.total_repaid+deduction;
-      const settled=newRepaid>=activeLoan.total_owed;
-      await db.update("loans",`id=eq.${activeLoan.id}`,{total_repaid:newRepaid,status:settled?"settled":"active",settled_at:settled?now():null});
-      await db.insert("contributions",{group_id:groupId,member_id:activeLoan.member_id,user_id:activeLoan.member_id,member_name:activeLoan.member_name,amount:deduction,type:"loan-repayment",loan_id:activeLoan.id});
-      await db.insert("messages",{group_id:groupId,user_id:user.id,user_name:"System",text:`${recipientMember?.name}'s payout: ${fmt(deduction)} deducted for outstanding loan.${settled?" Loan fully settled.":""} ${fmt(netPayout)} released.`,system:true});
+    // Loan repayments: out of the recipient's payout, then this cycle's installments
+    for(const r of [plan.ownRepayment,...plan.repayments].filter(Boolean)){
+      const {loan,amount,settled}=r;
+      await db.update("loans",`id=eq.${loan.id}`,{total_repaid:r.total_repaid,status:settled?"settled":"active",settled_at:settled?now():null});
+      await db.insert("contributions",{group_id:groupId,member_id:loan.member_id,user_id:memberOf(loan.member_id)?.user_id,member_name:loan.member_name,amount,type:"loan-repayment",loan_id:loan.id});
+      await say(r===plan.ownRepayment
+        ?`${recipient.name}'s payout: ${fmt(amount)} deducted for outstanding loan.${settled?" Loan fully settled.":""} ${fmt(plan.net)} left to pay out.`
+        :`${loan.member_name} repaid ${fmt(amount)} on their loan.${settled?" Loan fully settled.":` ${fmt(r.remaining)} remaining.`}`);
     }
 
-    // Process loan repayments from this cycle
-    const activeLoans=loans.filter(l=>l.status==="active"&&l.member_id!==activeCycle.recipient_id);
-    for(const loan of activeLoans){
-      const slot=cycleSlots.find(s=>s.member_id===loan.member_id&&s.status==="paid");
-      if(!slot)continue;
-      const remaining=loan.total_owed-loan.total_repaid;
-      const repay=Math.min(loan.installment,remaining);
-      const newRepaid=loan.total_repaid+repay;
-      const settled=newRepaid>=loan.total_owed;
-      await db.update("loans",`id=eq.${loan.id}`,{total_repaid:newRepaid,status:settled?"settled":"active",settled_at:settled?now():null});
-      await db.insert("contributions",{group_id:groupId,member_id:loan.member_id,user_id:loan.member_id,member_name:loan.member_name,amount:repay,type:"loan-repayment",loan_id:loan.id});
-      await db.insert("messages",{group_id:groupId,user_id:user.id,user_name:"System",text:`${loan.member_name} repaid ${fmt(repay)} on their loan.${settled?" Loan fully settled.":` ${fmt(loan.total_owed-newRepaid)} remaining.`}`,system:true});
+    // Earlier recipients' held tranches
+    for(const t of plan.forfeited){
+      await db.update("tranches",`id=eq.${t.id}`,{status:"forfeited",forfeited_at:now()});
+      await say(`${t.member_name} did not contribute. Their held tranche of ${fmt(t.amount)} was redirected to the pool.`);
+    }
+    for(const t of plan.released){
+      await db.update("tranches",`id=eq.${t.id}`,{status:"released",released_at:now()});
+      await recordOut(memberOf(t.member_id),t.amount,"tranche-release",{tranche_id:t.id});
+      await say(`${plan.isLast?"Final settlement: ":""}${t.member_name} received tranche ${t.number}/${t.total_tranches} — ${fmt(t.amount)}`);
     }
 
-    // Build tranches
-    const trancheAmt=Math.floor(netPayout/totalTranches);
-    const newTranches=Array.from({length:totalTranches}).map((_,i)=>{
-      const isLastT=i===totalTranches-1;
-      return {
-        group_id:groupId, member_id:activeCycle.recipient_id, member_name:recipientMember?.name||"",
-        cycle_id:activeCycle.id, amount:isLastT?netPayout-trancheAmt*(totalTranches-1):trancheAmt,
-        number:i+1, total_tranches:totalTranches,
-        release_cycle:isLastT?totalCycles:cycleNum+i, is_last:isLastT,
-        status:i===0?"released":"held",
-        released_at:i===0?now():null,
-      };
-    });
-
-    // Process held tranches due this cycle
-    const dueTranches=tranches.filter(t=>t.status==="held"&&(t.release_cycle===cycleNum||(t.is_last&&isLastCycle)));
-    for(const t of dueTranches){
-      const slot=cycleSlots.find(s=>s.member_id===t.member_id);
-      const paid=slot?.status==="paid";
-      if(paid||t.is_last){
-        await db.update("tranches",`id=eq.${t.id}`,{status:"released",released_at:now()});
-        await db.insert("contributions",{group_id:groupId,member_id:t.member_id,user_id:t.member_id,member_name:t.member_name,amount:t.amount,type:"tranche-release",tranche_id:t.id});
-        await db.update("members",`id=eq.${t.member_id}`,{total_received:members.find(m=>m.id===t.member_id)?.total_received+t.amount});
-        await db.insert("messages",{group_id:groupId,user_id:user.id,user_name:"System",text:`${t.member_name} received tranche ${t.number}/${t.total_tranches} — ${fmt(t.amount)}`,system:true});
-      } else {
-        await db.update("tranches",`id=eq.${t.id}`,{status:"forfeited",forfeited_at:now()});
-        await db.insert("messages",{group_id:groupId,user_id:user.id,user_name:"System",text:`${t.member_name} did not contribute. Their held tranche of ${fmt(t.amount)} was redirected to the pool.`,system:true});
-      }
+    // This cycle's payout: the first tranche now, the rest held
+    for(const t of payout){
+      const first=t.number===1;
+      const [tranche]=await db.insert("tranches",{...t,group_id:groupId,member_id:recipient.id,member_name:recipient.name,cycle_id:cycle.id,status:first?"released":"held",released_at:first?now():null});
+      if(first) await recordOut(recipient,t.amount,"payout",{tranche_id:tranche.id});
     }
-
-    // Insert new tranches and release tranche 1
-    for(const t of newTranches) await db.insert("tranches",t);
-    await db.insert("contributions",{group_id:groupId,member_id:activeCycle.recipient_id,user_id:activeCycle.recipient_id,member_name:recipientMember?.name||"",amount:newTranches[0].amount,type:"payout",tranche_id:newTranches[0].id});
-    await db.update("members",`id=eq.${activeCycle.recipient_id}`,{total_received:recipientMember?.total_received+newTranches[0].amount});
-    await db.insert("messages",{group_id:groupId,user_id:user.id,user_name:"System",text:`${recipientMember?.name} received ${fmt(newTranches[0].amount)} — Tranche 1 of ${totalTranches}.${totalTranches>1?` ${totalTranches-1} tranche(s) held.`:""}`,system:true});
+    const paidNow=payout[0]?.amount||0;
+    await say(payout.length===0
+      ?`No payout this cycle${recipient?` for ${recipient.name}`:""}. Nothing was left in the pool after held tranches and loan deductions.`
+      :`${recipient.name} received ${fmt(paidNow)}${payout.length>1?` — Tranche 1 of ${payout.length}. ${payout.length-1} tranche(s) held.`:" — paid in full."}`);
+    for(const [id,amount] of Object.entries(plan.received)) await db.update("members",`id=eq.${id}`,{total_received:memberOf(id).total_received+amount});
 
     // Close this cycle
-    await db.update("cycles",`id=eq.${activeCycle.id}`,{status:"closed",closed_at:now(),payout_amount:netPayout});
+    await db.update("cycles",`id=eq.${cycle.id}`,{status:"closed",closed_at:now(),payout_amount:plan.net});
 
     // Audit
     const prevHash=await getLastHash(groupId);
-    const entry=await buildEntry("CYCLE_CLOSED",{cycleId:activeCycle.id,pool:currentPool,payout:newTranches[0].amount},prevHash,user.id,user.name,groupId,`Cycle ${cycleNum} closed. Pool: ${fmt(currentPool)}. Payout to ${recipientMember?.name}: ${fmt(newTranches[0].amount)}`);
+    const entry=await buildEntry("CYCLE_CLOSED",{cycleId:cycle.id,pool:plan.pool,payout:paidNow},prevHash,user.id,user.name,groupId,`Cycle ${cycle.number} closed. Pool: ${fmt(plan.pool)}. Payout to ${recipient?.name||"nobody"}: ${fmt(paidNow)}`);
     await db.insert("audit_log",{...entry,group_id:groupId,user_id:user.id,data:entry.data});
 
-    if(!isLastCycle){
+    if(!plan.isLast){
       // Rotate queue and open next cycle
-      const oldQueue=[...group.recipient_queue];
-      const nextQueue=[...oldQueue.slice(1),oldQueue[0]];
-      const nextRecipientId=nextQueue[0];
-      const nextRecipient=members.find(m=>m.id===nextRecipientId);
-      await db.update("groups",`id=eq.${groupId}`,{recipient_queue:nextQueue,current_recipient_id:nextRecipientId});
-      const [newCycle]=await db.insert("cycles",{group_id:groupId,number:cycleNum+1,recipient_id:nextRecipientId,recipient_name:nextRecipient?.name||"",status:"open",end_date:calcCycleEndDate(new Date().toISOString(),group.payout_schedule)});
-      const activeMs=members.filter(m=>m.status==="active");
-      for(const m of activeMs) await db.insert("slots",{group_id:groupId,cycle_id:newCycle.id,member_id:m.id,member_name:m.name,expected:group.contribution_amount,paid:0,status:"pending"});
-      await db.insert("messages",{group_id:groupId,user_id:user.id,user_name:"System",text:`Cycle ${cycleNum} closed. Cycle ${cycleNum+1} is now open. Next recipient: ${nextRecipient?.name}. ${activeMs.length} members expected to contribute.`,system:true});
+      const next=memberOf(plan.nextRecipientId);
+      await db.update("groups",`id=eq.${groupId}`,{recipient_queue:plan.nextQueue,current_recipient_id:next.id});
+      const [newCycle]=await db.insert("cycles",{group_id:groupId,number:cycle.number+1,recipient_id:next.id,recipient_name:next.name,status:"open",end_date:calcCycleEndDate(now(),g.payout_schedule)});
+      const current=mems.filter(m=>m.status!=="removed"); // includes members activated above
+      for(const m of current) await db.insert("slots",{group_id:groupId,cycle_id:newCycle.id,member_id:m.id,member_name:m.name,expected:g.contribution_amount,paid:0,status:"pending"});
+      await say(`Cycle ${cycle.number} closed. Cycle ${cycle.number+1} is now open. Next recipient: ${next.name}. ${current.length} members expected to contribute.`);
     } else {
-      // ROUND COMPLETE — release all remaining held tranches
-      const stillHeld=tranches.filter(t=>t.status==="held"&&!dueTranches.find(d=>d.id===t.id));
-      for(const t of stillHeld){
-        await db.update("tranches",`id=eq.${t.id}`,{status:"released",released_at:now()});
-        await db.insert("contributions",{group_id:groupId,member_id:t.member_id,user_id:t.member_id,member_name:t.member_name,amount:t.amount,type:"tranche-release",tranche_id:t.id});
-        await db.update("members",`id=eq.${t.member_id}`,{total_received:members.find(m=>m.id===t.member_id)?.total_received+t.amount});
-        await db.insert("messages",{group_id:groupId,user_id:user.id,user_name:"System",text:`Final settlement: ${t.member_name} received ${fmt(t.amount)} — Tranche ${t.number}/${t.total_tranches}`,system:true});
-      }
       await db.update("groups",`id=eq.${groupId}`,{status:"round-complete",current_recipient_id:null});
-      await db.insert("messages",{group_id:groupId,user_id:user.id,user_name:"System",text:`Round ${group.round_number} complete. All members have received their payouts and all tranches have been settled. Discuss the next round order in chat, then admin can start a new round from Group Details.`,system:true});
+      await say(`Round ${g.round_number} complete. All members have received their payouts and all tranches have been settled. Discuss the next round order in chat, then admin can start a new round from Group Details.`);
     }
-    setModal(null); loadAll();
+    await loadAll(); setModal(null);
   }
 
   async function startNewRound(orderedQueue) {
@@ -1052,7 +1055,7 @@ function GroupDetail({user,groupId,setView}) {
     const firstRecipientId=orderedQueue[0].id;
     const firstRecipient=orderedQueue[0];
     await db.update("groups",`id=eq.${groupId}`,{status:"active",recipient_queue:orderedQueue.map(m=>m.id),current_recipient_id:firstRecipientId,round_number:newRoundNum});
-    const [newCycle]=await db.insert("cycles",{group_id:groupId,number:1,recipient_id:firstRecipientId,recipient_name:firstRecipient.name,status:"open"});
+    const [newCycle]=await db.insert("cycles",{group_id:groupId,number:1,recipient_id:firstRecipientId,recipient_name:firstRecipient.name,status:"open",end_date:calcCycleEndDate(now(),group.payout_schedule)});
     const activeMs=activeMembers.filter(m=>m.status==="active");
     for(const m of activeMs) await db.insert("slots",{group_id:groupId,cycle_id:newCycle.id,member_id:m.id,member_name:m.name,expected:group.contribution_amount,paid:0,status:"pending"});
     const prevHash=await getLastHash(groupId);
@@ -1074,8 +1077,8 @@ function GroupDetail({user,groupId,setView}) {
           <PanelErrorBoundary onBack={()=>setPanel(null)}>
             {panel==="menu"&&<MenuPanel group={group} isAdmin={isAdmin} setPanel={setPanel} groupId={groupId} setView={setView} loadAll={loadAll} user={user}/>}
             {panel==="details"&&<DetailsPanel group={group} activeCycle={activeCycle} cycleSlots={cycleSlots} heldTranches={heldTranches} pool={pool} isAdmin={isAdmin} activeMembers={activeMembers} onStartNewRound={startNewRound}/>}
-            {panel==="my-status"&&<MyStatusPanel group={group} activeCycle={activeCycle} cycleSlots={cycleSlots} contributions={contributions} tranches={tranches} loans={loans} votes={votes} user={user} members={members}/>}
-            {panel==="members"&&<MembersPanel members={members} activeMembers={activeMembers} group={group} user={user} votes={votes} loans={loans} groupId={groupId} isAdmin={isAdmin} loadAll={loadAll}/>}
+            {panel==="my-status"&&<MyStatusPanel group={group} activeCycle={activeCycle} cycleSlots={cycleSlots} contributions={contributions} tranches={tranches} loans={loans} votes={votes} user={user} members={members} served={served}/>}
+            {panel==="members"&&<MembersPanel activeCycle={activeCycle} served={served} members={members} activeMembers={activeMembers} group={group} user={user} votes={votes} loans={loans} groupId={groupId} isAdmin={isAdmin} loadAll={loadAll}/>}
             {panel==="transactions"&&<TransactionsPanel contributions={contributions}/>}
             {panel==="loans"&&<LoansPanel loans={loans} votes={votes} members={activeMembers} user={user} groupId={groupId} isAdmin={isAdmin} loadAll={loadAll}/>}
             {panel==="votes"&&<VotesPanel votes={votes} members={activeMembers} user={user} groupId={groupId} isAdmin={isAdmin} loadAll={loadAll}/>}
@@ -1097,7 +1100,7 @@ function GroupDetail({user,groupId,setView}) {
           <div style={{color:C.muted,fontSize:12,marginTop:1}}>
             {activeMembers.length} members
             {activeCycle?` · Cycle ${activeCycle.number} · ${paidSlots.length}/${cycleSlots.length} paid`:""}
-            {activeCycle?.end_date&&daysUntil(activeCycle.end_date)!==null?` · ${daysUntil(activeCycle.end_date)===0?"closes today":`${daysUntil(activeCycle.end_date)}d left`}`:""}
+            {activeCycle?.end_date?` · ${dueLabel(activeCycle.end_date)}`:""}
           </div>
         </div>
         <div onClick={()=>setPanel("details")} style={{background:group.status==="round-complete"?C.greenSoft:C.accentSoft,border:`1px solid ${group.status==="round-complete"?C.green+"44":"rgba(37,99,235,.25)"}`,borderRadius:8,padding:"6px 12px",cursor:"pointer",textAlign:"right",flexShrink:0}}>
@@ -1166,7 +1169,7 @@ function GroupDetail({user,groupId,setView}) {
         {isAdmin&&group.status!=="round-complete"&&<button onClick={()=>setActionSheet(true)} style={{width:36,height:36,borderRadius:"50%",background:C.accentSoft,border:`1px solid rgba(37,99,235,.25)`,color:C.accent,fontSize:20,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>+</button>}
         {!isAdmin&&isMember&&group.status!=="round-complete"&&<button onClick={()=>setModal("loan-request")} title="Request a loan" style={{width:36,height:36,borderRadius:"50%",background:C.surface,border:`1px solid ${C.border}`,color:C.textMid,fontSize:15,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>↑</button>}
         {canChat
-          ?<><input value={text} onChange={e=>setText(e.target.value)} onKeyDown={e=>e.key==="Enter"&&sendMessage()} placeholder="Message..." style={{flex:1,background:C.surface,border:`1px solid ${C.border}`,borderRadius:20,padding:"9px 14px",color:C.text,fontSize:14,outline:"none",fontFamily:"inherit"}}/><Btn onClick={sendMessage} disabled={!text.trim()}>Send</Btn></>
+          ?<><input value={text} onChange={e=>setText(e.target.value)} onKeyDown={e=>e.key==="Enter"&&sendMessage()} placeholder="Message..." style={{flex:1,minWidth:0,background:C.surface,border:`1px solid ${C.border}`,borderRadius:20,padding:"9px 14px",color:C.text,fontSize:14,outline:"none",fontFamily:"inherit"}}/><Btn onClick={sendMessage} disabled={!text.trim()}>Send</Btn></>
           :<div style={{flex:1,color:C.muted,fontSize:13,display:"flex",alignItems:"center"}}>Members only</div>
         }
       </div>
@@ -1193,13 +1196,17 @@ function GroupDetail({user,groupId,setView}) {
       {modal==="payment"&&<PaymentModal members={activeMembers} group={group} cycleSlots={cycleSlots} onRecord={recordPayment} onClose={()=>setModal(null)}/>}
       {modal==="add-member"&&<AddMemberModal onAdd={addMember} onClose={()=>setModal(null)}/>}
       {modal==="vote"&&<CreateVoteModal user={user} groupId={groupId} loadAll={loadAll} onClose={()=>setModal(null)}/>}
-      {modal==="loan-request"&&<LoanRequestModal group={group} user={user} members={activeMembers} loans={loans} pool={pool} groupId={groupId} loadAll={loadAll} onClose={()=>setModal(null)}/>}
-      {modal==="close-cycle"&&(
+      {modal==="loan-request"&&<LoanRequestModal group={group} user={user} members={activeMembers} loans={loans} pool={availablePool(pool,tranches)} groupId={groupId} loadAll={loadAll} onClose={()=>setModal(null)}/>}
+      {modal==="close-cycle"&&closePlan&&(
         <Modal title={`Close Cycle ${activeCycle?.number}?`} onClose={()=>setModal(null)}>
           {cycleSlots.filter(s=>s.status==="pending").length>0&&<div style={{color:C.amber,fontSize:13,marginBottom:12}}>{cycleSlots.filter(s=>s.status==="pending").map(s=>s.member_name).join(", ")} {cycleSlots.filter(s=>s.status==="pending").length===1?"has":"have"} not contributed. Their slots will be marked overdue.</div>}
           <div style={{color:C.textMid,fontSize:13,marginBottom:20}}>
-            Pool ({fmt(pool)}) will be paid to {activeCycle?.recipient_name} in {group.payout_percent===100?1:group.payout_percent===50?2:4} tranche(s).
-            {activeCycle&&activeCycle.number>=group.recipient_queue.length?" This is the final cycle. All held tranches will be settled and the round will be marked complete.":" The next cycle opens automatically."}
+            {closePlan.payout.length>0
+              ?<>{closePlan.recipient.name} gets {fmt(closePlan.net)}{closePlan.payout.length>1?`, released in ${closePlan.payout.length} tranches of about ${fmt(closePlan.payout[0].amount)}`:" in full"}.</>
+              :"There is nothing to pay out this cycle."}
+            {heldTranches.length>0&&` ${fmt(heldTotal(tranches))} of the ${fmt(pool)} pool is held for earlier recipients.`}
+            {closePlan.deduction>0&&` ${fmt(closePlan.deduction)} was deducted for an outstanding loan.`}
+            {closePlan.isLast?" This is the final cycle. All held tranches will be settled and the round will be marked complete.":" The next cycle opens automatically."}
           </div>
           <div style={{display:"flex",gap:10}}><Btn full variant="danger" onClick={closeCycle}>Close Cycle</Btn><Btn full variant="ghost" onClick={()=>setModal(null)}>Cancel</Btn></div>
         </Modal>
@@ -1261,7 +1268,7 @@ function DetailsPanel({group,activeCycle,cycleSlots,heldTranches,pool,isAdmin,ac
               </div>
             </div>
           ))}
-          {showNewRound&&<NewRoundModal group={group} members={activeMembers} onConfirm={queue=>{onStartNewRound(queue);setShowNewRound(false);}} onClose={()=>setShowNewRound(false)}/>}
+          {showNewRound&&<NewRoundModal group={group} members={activeMembers} onConfirm={async queue=>{await onStartNewRound(queue);setShowNewRound(false);}} onClose={()=>setShowNewRound(false)}/>}
         </div>
       ):(
         <div>
@@ -1275,7 +1282,7 @@ function DetailsPanel({group,activeCycle,cycleSlots,heldTranches,pool,isAdmin,ac
                 <div style={{color:C.text,fontWeight:600,fontSize:13}}>Cycle {activeCycle.number}</div>
                 <div style={{textAlign:"right"}}>
                   <div style={{color:C.muted,fontSize:12}}>{paidSlots.length}/{cycleSlots.length} paid</div>
-                  {activeCycle.end_date&&<div style={{color:daysUntil(activeCycle.end_date)<=2?C.amber:C.muted,fontSize:11,marginTop:2}}>{daysUntil(activeCycle.end_date)===0?"Closes today":`${daysUntil(activeCycle.end_date)} days left`}</div>}
+                  {activeCycle.end_date&&<div style={{color:dueSoon(activeCycle.end_date)?C.amber:C.muted,fontSize:11,marginTop:2}}>{dueLabel(activeCycle.end_date)}</div>}
                 </div>
               </div>
               <div style={{height:5,background:C.surface,borderRadius:3,overflow:"hidden",marginBottom:12}}><div style={{height:"100%",width:`${Math.round(paidSlots.length/cycleSlots.length*100)}%`,background:C.green,borderRadius:3}}/></div>
@@ -1311,10 +1318,13 @@ function NewRoundModal({group,members,onConfirm,onClose}) {
   const [queue,setQueue]=useState([...members.filter(m=>m.status==="active")]);
   const [dragIdx,setDragIdx]=useState(null);
   const [overIdx,setOverIdx]=useState(null);
-  function onDrop(i){if(dragIdx===null||dragIdx===i)return;const q=[...queue];const [moved]=q.splice(dragIdx,1);q.splice(i,0,moved);setQueue(q);setDragIdx(null);setOverIdx(null);}
+  function move(from,to){const q=[...queue];const [moved]=q.splice(from,1);q.splice(to,0,moved);setQueue(q);}
+  function onDrop(i){if(dragIdx===null||dragIdx===i)return;move(dragIdx,i);setDragIdx(null);setOverIdx(null);}
+  // Phones can't drag these rows, so each one has arrows too
+  const arrow=(m,i,to,label,icon)=><button aria-label={`Move ${m.name} ${label}`} disabled={to<0||to>=queue.length} onClick={()=>move(i,to)} style={{width:36,height:36,background:C.card,border:`1px solid ${C.border}`,borderRadius:8,color:C.textMid,fontSize:14,cursor:"pointer",opacity:to<0||to>=queue.length?.3:1}}>{icon}</button>;
   return(
     <Modal title={`Start Round ${(group.round_number||1)+1}`} onClose={onClose}>
-      <div style={{color:C.muted,fontSize:13,marginBottom:16,lineHeight:1.5}}>Drag members into the order the group agreed on in chat.</div>
+      <div style={{color:C.muted,fontSize:13,marginBottom:16,lineHeight:1.5}}>Put members in the order the group agreed on in chat.</div>
       <div style={{marginBottom:20}}>
         {queue.map((m,i)=>(
           <div key={m.id} draggable onDragStart={()=>setDragIdx(i)} onDragOver={e=>{e.preventDefault();setOverIdx(i);}} onDrop={()=>onDrop(i)} onDragEnd={()=>{setDragIdx(null);setOverIdx(null);}}
@@ -1322,7 +1332,7 @@ function NewRoundModal({group,members,onConfirm,onClose}) {
             <div style={{color:C.muted,fontSize:13,fontWeight:700,width:20,textAlign:"center"}}>{i+1}</div>
             <div style={{width:28,height:28,borderRadius:"50%",background:C.accentSoft,display:"flex",alignItems:"center",justifyContent:"center",fontSize:12,color:C.accent,fontWeight:700,flexShrink:0}}>{m.name.charAt(0)}</div>
             <div style={{flex:1,color:C.text,fontSize:14,fontWeight:600}}>{m.name}</div>
-            <div style={{color:C.muted,fontSize:18,letterSpacing:2}}>⋮⋮</div>
+            {arrow(m,i,i-1,"up","▲")}{arrow(m,i,i+1,"down","▼")}
           </div>
         ))}
       </div>
@@ -1335,11 +1345,11 @@ function NewRoundModal({group,members,onConfirm,onClose}) {
   );
 }
 
-function MembersPanel({members,activeMembers,group,user,votes,loans,groupId,isAdmin,loadAll}) {
+function MembersPanel({activeCycle,served,members,activeMembers,group,user,votes,loans,groupId,isAdmin,loadAll}) {
   const [removeConfirm,setRemoveConfirm]=useState(null);
 
   async function initiateRemoval(member){
-    const activeLoan=loans.find(l=>l.member_id===member.id&&["active","voting"].includes(l.status));
+    const activeLoan=loans.find(l=>l.member_id===member.id&&["active","approved","voting"].includes(l.status));
     if(activeLoan){alert("Cannot remove a member with an active or pending loan.");return;}
     const [vote]=await db.insert("votes",{group_id:groupId,question:`Remove ${member.name} from the group?`,description:"Contributions already made stay in the pool. Any held tranches will be forfeited back to the pool.",created_by:user.id,created_by_name:user.name,status:"open",removal_member_id:member.id});
     const prevHash=await getLastHash(groupId);
@@ -1351,24 +1361,27 @@ function MembersPanel({members,activeMembers,group,user,votes,loans,groupId,isAd
 
   async function castRemovalVote(vote,choice){
     try { await db.insert("vote_choices",{vote_id:vote.id,user_id:user.id,choice}); } catch{ return; }
-    const choices=await db.select("vote_choices",`vote_id=eq.${vote.id}`);
-    const yeas=choices.filter(c=>c.choice==="yea").length;
-    const nays=choices.filter(c=>c.choice==="nay").length;
-    const majority=Math.floor(activeMembers.length/2)+1;
-    const remaining=activeMembers.length-yeas-nays;
-    if(yeas>=majority){
+    const [choices,[fresh]]=await Promise.all([db.select("vote_choices",`vote_id=eq.${vote.id}`),db.select("votes",`id=eq.${vote.id}`)]);
+    if(fresh?.status!=="open"){await loadAll();return;} // already decided
+    const outcome=voteOutcome(choices,activeMembers,vote.removal_member_id);
+    if(outcome==="passed"){
       // Execute removal
       const member=members.find(m=>m.id===vote.removal_member_id);
       const held=await db.select("tranches",`member_id=eq.${vote.removal_member_id}&status=eq.held`);
       for(const t of held) await db.update("tranches",`id=eq.${t.id}`,{status:"forfeited",forfeited_at:now()});
       const forfeitedTotal=held.reduce((s,t)=>s+t.amount,0);
-      const g=await db.select("groups",`id=eq.${groupId}`);
-      const updQueue=(g[0].recipient_queue||[]).filter(id=>id!==vote.removal_member_id);
-      const grp=await db.select("groups","id=eq."+groupId);
-      await db.update("groups","id=eq."+groupId,{
+      const [g]=await db.select("groups",`id=eq.${groupId}`);
+      const updQueue=(g.recipient_queue||[]).filter(id=>id!==vote.removal_member_id);
+      // If it was their turn, the next member in line takes this cycle
+      let currentRecipient=g.current_recipient_id;
+      if(activeCycle?.recipient_id===vote.removal_member_id){
+        currentRecipient=upcomingRecipients(updQueue,served,vote.removal_member_id,members)[0]||null;
+        if(currentRecipient) await db.update("cycles",`id=eq.${activeCycle.id}`,{recipient_id:currentRecipient,recipient_name:members.find(m=>m.id===currentRecipient).name});
+      }
+      await db.update("groups",`id=eq.${groupId}`,{
         recipient_queue:updQueue,
-        current_recipient_id:updQueue[0]||null,
-        member_count:Math.max(0,(grp[0]?.member_count||1)-1),
+        current_recipient_id:currentRecipient,
+        member_count:Math.max(0,(g.member_count||1)-1),
       });
       await db.update("members",`id=eq.${vote.removal_member_id}`,{status:"removed",removed_at:now()});
       await db.update("votes",`id=eq.${vote.id}`,{status:"closed",closed_at:now()});
@@ -1376,7 +1389,7 @@ function MembersPanel({members,activeMembers,group,user,votes,loans,groupId,isAd
       const entry=await buildEntry("MEMBER_REMOVED",{memberId:vote.removal_member_id,forfeitedTotal},prevHash,user.id,user.name,groupId,`${member?.name} removed.${forfeitedTotal>0?` ${fmt(forfeitedTotal)} forfeited to pool.`:""}`);
       await db.insert("audit_log",{...entry,group_id:groupId,user_id:user.id,data:entry.data});
       await db.insert("messages",{group_id:groupId,user_id:user.id,user_name:"System",text:`${member?.name} has been removed from the group.${forfeitedTotal>0?` Their ${fmt(forfeitedTotal)} in held tranches was returned to the pool.`:""}`,system:true});
-    } else if(yeas+remaining<majority){
+    } else if(outcome==="failed"){
       await db.update("votes",`id=eq.${vote.id}`,{status:"closed",closed_at:now()});
       await db.insert("messages",{group_id:groupId,user_id:user.id,user_name:"System",text:"Removal vote failed. Member stays in the group.",system:true});
     }
@@ -1430,7 +1443,7 @@ function MembersPanel({members,activeMembers,group,user,votes,loans,groupId,isAd
 
 function RemovalVoteBar({vote,user,activeMembers,member,onVote}) {
   const [choices,setChoices]=useState([]);
-  useEffect(()=>{ db.select("vote_choices",`vote_id=eq.${vote.id}`).then(setChoices); },[vote.id]);
+  useEffect(()=>{ db.select("vote_choices",`vote_id=eq.${vote.id}`).then(setChoices).catch(()=>{}); },[vote]); // votes reload after each action
   const yeas=choices.filter(c=>c.choice==="yea").length;
   const nays=choices.filter(c=>c.choice==="nay").length;
   const myVote=choices.find(c=>c.user_id===user.id);
@@ -1449,7 +1462,7 @@ function RemovalVoteBar({vote,user,activeMembers,member,onVote}) {
 }
 
 // ── My Status Panel ───────────────────────────────────────────────────────────
-function MyStatusPanel({group,activeCycle,cycleSlots,contributions,tranches,loans,votes,user,members}) {
+function MyStatusPanel({group,activeCycle,cycleSlots,contributions,tranches,loans,votes,user,members,served}) {
   const myMember=members.find(m=>m.user_id===user.id);
   if(!myMember) return <div style={{textAlign:"center",color:C.muted,fontSize:14,padding:32}}>You are not an active member of this group yet.</div>;
   const mySlot=cycleSlots.find(s=>s.member_id===myMember.id);
@@ -1457,8 +1470,9 @@ function MyStatusPanel({group,activeCycle,cycleSlots,contributions,tranches,loan
   const myPayouts=contributions.filter(c=>c.member_id===myMember.id&&["payout","tranche-release"].includes(c.type));
   const myTranches=tranches.filter(t=>t.member_id===myMember.id);
   const heldTranches=myTranches.filter(t=>t.status==="held");
-  const myLoan=loans.find(l=>l.member_id===myMember.id&&["voting","active"].includes(l.status));
-  const queuePos=group.recipient_queue?.indexOf(myMember.id);
+  const myLoan=loans.find(l=>l.member_id===myMember.id&&["voting","approved","active"].includes(l.status));
+  // Place in this round's line; -1 once they have had their turn
+  const queuePos=activeCycle?[activeCycle.recipient_id,...upcomingRecipients(group.recipient_queue,served,activeCycle.recipient_id,members)].indexOf(myMember.id):-1;
   const slotColor=mySlot?.status==="paid"?C.green:mySlot?.status==="overdue"?C.red:mySlot?.status==="auto-deducted"?C.purple:C.amber;
   return(
     <div>
@@ -1466,7 +1480,7 @@ function MyStatusPanel({group,activeCycle,cycleSlots,contributions,tranches,loan
         <Card style={{marginBottom:16,background:"linear-gradient(135deg,#0c1520,#091020)"}}>
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
             <div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".07em",textTransform:"uppercase"}}>Cycle {activeCycle.number} — My Status</div>
-            {activeCycle.end_date&&<div style={{color:daysUntil(activeCycle.end_date)<=2?C.amber:C.muted,fontSize:11,fontWeight:600}}>{daysUntil(activeCycle.end_date)===0?"Closes today":`${daysUntil(activeCycle.end_date)}d left`}</div>}
+            {activeCycle.end_date&&<div style={{color:dueSoon(activeCycle.end_date)?C.amber:C.muted,fontSize:11,fontWeight:600}}>{dueLabel(activeCycle.end_date)}</div>}
           </div>
           {mySlot?(
             <div>
@@ -1509,6 +1523,7 @@ function MyStatusPanel({group,activeCycle,cycleSlots,contributions,tranches,loan
           </div>
           {myLoan.status==="active"&&<><div style={{height:4,background:C.surface,borderRadius:2,overflow:"hidden",marginBottom:6}}><div style={{height:"100%",width:`${Math.round(myLoan.total_repaid/myLoan.total_owed*100)}%`,background:C.green,borderRadius:2}}/></div><div style={{color:C.muted,fontSize:12}}>{fmt(myLoan.total_repaid)} repaid · {fmt(myLoan.total_owed-myLoan.total_repaid)} remaining · {fmt(myLoan.installment)}/cycle</div></>}
           {myLoan.status==="voting"&&<div style={{color:C.muted,fontSize:12}}>The group is currently voting on your request.</div>}
+          {myLoan.status==="approved"&&<div style={{color:C.muted,fontSize:12}}>Approved — waiting for admin to confirm disbursement.</div>}
         </Card>
       )}
       <div style={{color:C.muted,fontSize:11,fontWeight:600,letterSpacing:".07em",textTransform:"uppercase",marginBottom:10}}>My Contribution History</div>
@@ -1564,10 +1579,8 @@ function LoansPanel({loans,votes,members,user,groupId,isAdmin,loadAll}) {
     ]);
     const loan = freshLoans[0];
     if (!loan || loan.status !== "voting") { loadAll(); return; } // already processed
-    const yeas=choices.filter(c=>c.choice==="yea").length;
-    const majority=Math.floor(members.length/2)+1;
-    const remaining=members.length-choices.length;
-    if(yeas>=majority){
+    const outcome=voteOutcome(choices,members,loan.member_id);
+    if(outcome==="passed"){
       const total=calcTotal(loan.amount,loan.interest_rate);
       const installment=calcInstallment(total,loan.repayment_cycles);
       // Vote passed — move to "approved" status, waiting for admin to confirm disbursement
@@ -1577,7 +1590,7 @@ function LoansPanel({loans,votes,members,user,groupId,isAdmin,loadAll}) {
       const entry=await buildEntry("LOAN_VOTE_PASSED",{loanId,amount:loan.amount},prevHash,user.id,user.name,groupId,`Vote passed for loan of ${fmt(loan.amount)} to ${loan.member_name}. Awaiting admin disbursement.`);
       await db.insert("audit_log",{...entry,group_id:groupId,user_id:user.id,data:entry.data});
       await db.insert("messages",{group_id:groupId,user_id:user.id,user_name:"System",text:`The group has approved ${loan.member_name}'s loan request of ${fmt(loan.amount)}. Admin must now confirm the disbursement in the Loans section.`,system:true});
-    } else if(yeas+remaining<majority){
+    } else if(outcome==="failed"){
       await db.update("loans",`id=eq.${loanId}`,{status:"rejected"});
       await db.update("votes",`id=eq.${vote.id}`,{status:"closed",closed_at:now()});
       await db.insert("messages",{group_id:groupId,user_id:user.id,user_name:"System",text:"Loan request rejected by the group.",system:true});
@@ -1586,7 +1599,15 @@ function LoansPanel({loans,votes,members,user,groupId,isAdmin,loadAll}) {
   }
 
   async function disburse(loan){
-    // Admin confirms disbursement — money moves now
+    // Admin confirms disbursement — money moves now, so check the loan and the pool first
+    const [[fresh],contribs,held]=await Promise.all([
+      db.select("loans",`id=eq.${loan.id}`),
+      allContributions(groupId),
+      db.select("tranches",`group_id=eq.${groupId}&status=eq.held`),
+    ]);
+    if(fresh?.status!=="approved"){loadAll();return;} // already disbursed
+    const available=availablePool(poolBalance(contribs,groupId),held);
+    if(loan.amount>available)throw new Error(`Only ${fmt(available)} of the pool is free to lend right now. The rest is held for earlier recipients or already paid out.`);
     const prevHash=await getLastHash(groupId);
     await db.update("loans",`id=eq.${loan.id}`,{status:"active"});
     await db.insert("contributions",{group_id:groupId,member_id:loan.member_id,user_id:user.id,member_name:loan.member_name,amount:loan.amount,type:"loan-disbursement",loan_id:loan.id});
@@ -1642,7 +1663,7 @@ function LoansPanel({loans,votes,members,user,groupId,isAdmin,loadAll}) {
 
 function LoanVoteBar({vote,loanId,loanMemberId,myMemberId,members,user,onVote}) {
   const [choices,setChoices]=useState([]);
-  useEffect(()=>{ db.select("vote_choices",`vote_id=eq.${vote.id}`).then(setChoices); },[vote.id]);
+  useEffect(()=>{ db.select("vote_choices",`vote_id=eq.${vote.id}`).then(setChoices).catch(()=>{}); },[vote]); // votes reload after each action
   const yeas=choices.filter(c=>c.choice==="yea").length;
   const nays=choices.filter(c=>c.choice==="nay").length;
   const myVote=choices.find(c=>c.user_id===user.id);
@@ -1684,7 +1705,7 @@ function VotesPanel({votes,members,user,groupId,isAdmin,loadAll}) {
 function VoteCard({vote,user,members,isAdmin,groupId,onVote,loadAll}) {
   const [choices,setChoices]=useState([]);
   const [showVoters,setShowVoters]=useState(false);
-  useEffect(()=>{ db.select("vote_choices","vote_id=eq."+vote.id).then(c=>setChoices(c||[])); },[vote.id]);
+  useEffect(()=>{ db.select("vote_choices","vote_id=eq."+vote.id).then(c=>setChoices(c||[])).catch(()=>{}); },[vote]); // votes reload after each action
   const yeas=choices.filter(c=>c.choice==="yea");
   const nays=choices.filter(c=>c.choice==="nay");
   const myVote=choices.find(c=>c.user_id===user.id);
@@ -1737,9 +1758,15 @@ function GroupSettingsPanel({group,groupId,contributions,loadAll,setPanel}) {
   const [saving,setSaving]=useState(false); const [saved,setSaved]=useState(false);
   const set=k=>e=>setForm(f=>({...f,[k]:e.target.value}));
   async function save(){
+    if(!form.name.trim())throw new Error("Enter a group name.");
+    if(!hasPayments&&!(Number(form.contribution_amount)>0))throw new Error("Enter a contribution amount above zero.");
     setSaving(true);
-    await db.update("groups","id=eq."+groupId,{name:form.name,description:form.description,...(!hasPayments?{contribution_amount:Number(form.contribution_amount),payout_schedule:form.payout_schedule,payout_percent:Number(form.payout_percent),interest_rate:Number(form.interest_rate),max_loan_multiplier:Number(form.max_loan_multiplier)}:{})});
-    await loadAll(); setSaving(false); setSaved(true); setTimeout(()=>setSaved(false),2000);
+    try {
+      await db.update("groups","id=eq."+groupId,{name:form.name,description:form.description,...(!hasPayments?{contribution_amount:Number(form.contribution_amount),payout_schedule:form.payout_schedule,payout_percent:Number(form.payout_percent),interest_rate:Number(form.interest_rate),max_loan_multiplier:Number(form.max_loan_multiplier)}:{})});
+      // Nobody has paid yet, so what each member owes this cycle follows the new amount
+      if(!hasPayments) await db.update("slots",`group_id=eq.${groupId}&status=eq.pending`,{expected:Number(form.contribution_amount)});
+      await loadAll(); setSaved(true); setTimeout(()=>setSaved(false),2000);
+    } finally { setSaving(false); }
   }
   return(
     <div>
@@ -1767,14 +1794,16 @@ function GroupSettingsPanel({group,groupId,contributions,loadAll,setPanel}) {
 function AuditPanel({groupId}) {
   const [logs,setLogs]=useState([]);
   const [valid,setValid]=useState(null);
+  const [error,setError]=useState("");
   const [loading,setLoading]=useState(true);
   useEffect(()=>{
-    db.select("audit_log",`group_id=eq.${groupId}&order=created_at.asc`).then(rows=>{
+    db.selectAll("audit_log",`group_id=eq.${groupId}&order=created_at.asc,id.asc`).then(rows=>{
       setLogs(rows); setLoading(false);
-      verifyChain(rows).then(setValid);
-    });
+      return verifyChain(rows).then(setValid);
+    }).catch(e=>{setError(e.message);setLoading(false);});
   },[groupId]);
   if(loading)return <Spinner/>;
+  if(error)return <div style={{color:C.red,fontSize:13,textAlign:"center",padding:32}}>Could not load the audit log: {error}</div>;
   return(
     <div>
       {valid!==null&&(
@@ -1805,14 +1834,13 @@ function PaymentModal({members,group,cycleSlots,onRecord,onClose}) {
   const alreadyPaid=selectedSlot?.paid||0;
   const stillOwes=Math.max(0,(group.contribution_amount||0)-alreadyPaid);
   const isPartial=Number(amount)>0&&Number(amount)<stillOwes;
-  const isOverpay=Number(amount)>stillOwes&&stillOwes>0;
+  const isOverpay=Number(amount)>stillOwes;
 
-  // All members who have not fully paid yet
-  const unpaid=members.filter(m=>{
-    const s=cycleSlots.find(s=>s.member_id===m.id);
-    return !s||(s.status==="pending"&&(s.paid||0)<group.contribution_amount);
-  });
-  const paid=members.filter(m=>!unpaid.find(u=>u.id===m.id));
+  // Members due this cycle. Those who joined mid-cycle have no slot until the next one.
+  const slotOf=m=>cycleSlots.find(s=>s.member_id===m.id);
+  const due=members.filter(slotOf);
+  const unpaid=due.filter(m=>slotOf(m).status==="pending"&&(slotOf(m).paid||0)<group.contribution_amount);
+  const paid=due.filter(m=>!unpaid.includes(m));
 
   return(
     <Modal title="Record Payment" onClose={onClose}>
@@ -1823,7 +1851,7 @@ function PaymentModal({members,group,cycleSlots,onRecord,onClose}) {
           const p=s?.paid||0;
           return <option key={m.id} value={m.id}>{m.name}{p>0?` (${fmt(p)} paid, ${fmt(group.contribution_amount-p)} remaining)`:""}</option>;
         })}
-        {paid.map(m=><option key={m.id} value={m.id}>{m.name} (fully paid)</option>)}
+        {paid.map(m=><option key={m.id} value={m.id} disabled>{m.name} (fully paid)</option>)}
       </Sel>
 
       {memberId&&selectedSlot&&alreadyPaid>0&&(
@@ -1845,7 +1873,7 @@ function PaymentModal({members,group,cycleSlots,onRecord,onClose}) {
       {isOverpay&&<div style={{color:C.red,fontSize:12,marginBottom:10}}>Amount exceeds what is owed. Please check the figure.</div>}
 
       <Inp label="M-Pesa Reference (optional)" placeholder="e.g. RFG7X2K9AB" value={ref} onChange={e=>setRef(e.target.value)}/>
-      <Btn full variant="success" onClick={()=>onRecord(memberId,amount,ref)} disabled={!memberId||!amount||isOverpay}>Record</Btn>
+      <Btn full variant="success" onClick={()=>onRecord(memberId,amount,ref)} disabled={!memberId||!(Number(amount)>0)||isOverpay}>Record</Btn>
     </Modal>
   );
 }
@@ -1879,7 +1907,7 @@ function CreateVoteModal({user,groupId,loadAll,onClose}) {
 }
 function LoanRequestModal({group,user,members,loans,pool,groupId,loadAll,onClose}) {
   const myMember=members.find(m=>m.user_id===user.id);
-  const hasLoan=!!loans.find(l=>l.member_id===myMember?.id&&["active","voting"].includes(l.status));
+  const hasLoan=!!loans.find(l=>l.member_id===myMember?.id&&["active","approved","voting"].includes(l.status));
   const maxLoan=group.max_loan_multiplier>0?Math.min(group.max_loan_multiplier*group.contribution_amount,pool):pool;
   const [amount,setAmount]=useState(""); const [reason,setReason]=useState(""); const [cycles,setCycles]=useState("1"); const [err,setErr]=useState(""); const [loading,setLoading]=useState(false);
   async function submit(){
@@ -1887,7 +1915,8 @@ function LoanRequestModal({group,user,members,loans,pool,groupId,loadAll,onClose
     if(hasLoan){setErr("You already have an active or pending loan.");return;}
     const amt=Number(amount);
     if(!amt||amt<=0){setErr("Enter a valid amount.");return;}
-    if(amt>pool){setErr(`Cannot exceed pool balance of ${fmt(pool)}.`);return;}
+    if(members.length<2){setErr("Another member has to be in the group to vote on your loan.");return;}
+    if(amt>pool){setErr(`Only ${fmt(pool)} of the pool is free to lend.`);return;}
     if(group.max_loan_multiplier>0&&amt>maxLoan){setErr(`Maximum loan is ${fmt(maxLoan)}.`);return;}
     if(!reason.trim()){setErr("Please provide a reason.");return;}
     setLoading(true);
@@ -1943,12 +1972,16 @@ function Profile({user,onLogout}) {
   const [myMembers,setMyMembers]=useState([]);
 
   useEffect(()=>{
-    Promise.all([
-      db.select("contributions",`user_id=eq.${user.id}&type=eq.contribution&order=created_at.desc`),
-      db.select("contributions",`user_id=eq.${user.id}&type=in.(payout,tranche-release)&order=created_at.desc`),
-      db.select("members",`user_id=eq.${user.id}&status=neq.removed`),
-    ]).then(async([c,p,mems])=>{
-      setContribs(c); setPayouts(p); setMyMembers(mems);
+    (async()=>{
+      const all=await db.select("members",`user_id=eq.${user.id}`);
+      const mems=all.filter(m=>m.status!=="removed");
+      setMyMembers(mems);
+      const [c,p]=await Promise.all([
+        db.select("contributions",`user_id=eq.${user.id}&type=eq.contribution&order=created_at.desc`),
+        // By member, because older payout rows were saved without the right user id
+        all.length?db.select("contributions",`member_id=in.(${all.map(m=>m.id).join(",")})&type=in.(payout,tranche-release)&order=created_at.desc`):[],
+      ]);
+      setContribs(c); setPayouts(p);
       if(mems.length){
         const gids=[...new Set(mems.map(m=>m.group_id))];
         const gs=await db.select("groups",`id=in.(${gids.join(",")})`);
@@ -1958,8 +1991,7 @@ function Profile({user,onLogout}) {
         setAllLoans(ls);
         setActiveLoans(ls.filter(l=>l.status==="active"));
       }
-      setLoading(false);
-    });
+    })().catch(e=>console.error(e)).finally(()=>setLoading(false));
   },[user.id]);
 
   async function changePin(){
@@ -1971,9 +2003,8 @@ function Profile({user,onLogout}) {
     if(pf.next!==pf.confirm){setPinErr("New PINs do not match.");setPf(f=>({...f,confirm:""}));return;}
     try {
       // Step 2: update password — this invalidates ALL existing sessions on all devices
-      const res=await fetch(SUPA_URL+"/auth/v1/user",{
+      const res=await authFetch(SUPA_URL+"/auth/v1/user",{
         method:"PUT",
-        headers:{...headers,"Authorization":"Bearer "+_token,"Content-Type":"application/json"},
         body:JSON.stringify({password:pf.next+pf.next})
       });
       if(!res.ok)throw new Error("Failed to update PIN.");
@@ -2167,19 +2198,17 @@ export default function App() {
 
   // Restore session on load — verify token is still valid then fetch profile
   useEffect(()=>{
-    if(_token&&_userId){
-      // Verify token with Supabase auth/user endpoint
-      fetch(SUPA_URL+"/auth/v1/user", { headers:{ "apikey":SUPA_KEY, "Authorization":"Bearer "+_token } })
-        .then(r=>r.ok?r.json():null)
-        .then(async authUser=>{
-          if(!authUser?.id){ setSession(null); setBooting(false); return; }
-          const rows = await db.select("profiles","id=eq."+authUser.id).catch(()=>[]);
-          if(rows?.length){ setUser(rows[0]); setAuthScreen(null); }
-          else { setSession(null); }
-          setBooting(false);
-        })
-        .catch(()=>{ setSession(null); setBooting(false); });
-    } else { setBooting(false); }
+    if(!_token||!_userId){ setBooting(false); return; }
+    // Verify the token with Supabase, renewing it if it has expired
+    authFetch(SUPA_URL+"/auth/v1/user")
+      .then(r=>{ if(!r.ok)throw new Error("Could not verify session"); return r.json(); })
+      .then(async authUser=>{
+        const rows = await db.select("profiles","id=eq."+authUser.id);
+        if(rows.length){ setUser(rows[0]); setAuthScreen(null); }
+        else { setSession(null); }
+      })
+      .catch(e=>console.error(e)) // offline: keep the session, so reopening the app signs back in
+      .finally(()=>setBooting(false));
   },[]);
 
   function handleLogin(u){ setUser(u); setAuthScreen(null); setView("home"); }
@@ -2206,7 +2235,7 @@ export default function App() {
       <div style={{maxWidth:inGroup?680:840,margin:"0 auto",padding:inGroup?"0":"28px 18px"}}>
         {view==="home"&&<Home user={user} setView={setView} setSelectedGroup={setSelectedGroup}/>}
         {view==="groups"&&<GroupBrowser user={user} setView={setView} setSelectedGroup={setSelectedGroup}/>}
-        {view==="create-group"&&<CreateGroup user={user} setView={setView} onGroupCreated={id=>{setSelectedGroup(id);setView("group-detail");}}/>}
+        {view==="create-group"&&<CreateGroup user={user} setView={setView} onUserUpdate={patch=>setUser(u=>({...u,...patch}))} onGroupCreated={id=>{setSelectedGroup(id);setView("group-detail");}}/>}
         {view==="group-detail"&&selectedGroup&&<GroupDetail user={user} groupId={selectedGroup} setView={setView}/>}
         {view==="profile"&&<Profile user={user} onLogout={handleLogout}/>}
       </div>
