@@ -290,17 +290,31 @@ function Register({onSuccess,onBack}) {
   const [form,setForm]=useState({name:"",phone:""});
   const [pin,setPin]=useState(""); const [confirm,setConfirm]=useState("");
   const [err,setErr]=useState({}); const [loading,setLoading]=useState(false);
+  const made=useRef(null);
 
   async function register() {
     if(pin!==confirm){setErr({pin:"PINs do not match"});setConfirm("");return;}
     setLoading(true);
     try {
-      const email = cleanPhone(form.phone)+"@glassbox.app";
-      // Step 1: create auth user
-      const signupData = await sbAuth("signup", { email, password:pin+pin, data:{ name:form.name.trim(), phone:cleanPhone(form.phone) } });
-      if (!signupData.user) throw new Error("Signup failed. Try again.");
-      // Step 2: sign in immediately to get a real session
-      setSession(await sbAuth("token?grant_type=password", { email, password:pin+pin }));
+      const email = cleanPhone(form.phone)+"@glassbox.app", password = pin+pin;
+      const data = { name:form.name.trim(), phone:cleanPhone(form.phone) };
+      // Step 1: create auth user. After a failed try, carry on with the one just made
+      if (made.current?.email !== email) made.current = { email, ...await sbAuth("signup", { email, password, data }) };
+      const signup = made.current;
+      if (!signup.user) { made.current = null; throw new Error("Signup failed. Try again."); }
+      // Step 2: sign in with the PIN just chosen to get a real session
+      const signIn = () => sbAuth("token?grant_type=password", { email, password });
+      let session;
+      try { session = await signIn(); }
+      catch(e) {
+        // This number signed up before but never got in. The server lets it in now but
+        // keeps the first PIN and name, so replace them with the ones just entered.
+        if (!signup.access_token || !(e.message||"").toLowerCase().includes("invalid login")) throw e;
+        const res = await reach(SUPA_URL+"/auth/v1/user", { method:"PUT", headers:{ ...headers, "Authorization":`Bearer ${signup.access_token}` }, body:JSON.stringify({ password, data }) });
+        if (!res.ok) throw new Error("Your PIN could not be saved. Try again.");
+        session = await signIn();
+      }
+      setSession(session);
       // Step 3: create profile
       onSuccess(await rpc("ensure_profile"));
     } catch(e) {
@@ -353,22 +367,36 @@ function Login({onSuccess,onBack}) {
         <Btn full onClick={login} disabled={pin.length<4||loading}>{loading?"Signing in...":"Sign in"}</Btn>
         <div style={{display:"flex",justifyContent:"space-between",marginTop:10}}>
           <Link onClick={()=>{setStep(1);setPin("");setErr("");}}>Different number</Link>
-          <Link onClick={()=>setStep(3)}>Forgot PIN?</Link>
+          <Link onClick={()=>{setErr("");setStep(3);}}>Forgot PIN?</Link>
         </div>
       </>}
-      {step===3&&<ForgotPin onBack={()=>setStep(2)}/>}
+      {step===3&&<ForgotPin phone={phone} onBack={()=>setStep(2)}/>}
     </AuthPage>
   );
 }
 
 // ── Forgot PIN ────────────────────────────────────────────────────────────────
-// There is no SMS yet, so the app has no safe way to reset a PIN itself.
-const ForgotPin=({onBack})=>(
-  <>
-    <p style={{margin:"0 0 20px"}}>PIN reset via SMS is not ready yet. Ask your group admin, or whoever runs Glass Box, to reset your PIN for you.</p>
-    <Btn full onClick={onBack}>Back to sign in</Btn>
-  </>
-);
+// The app can't reset a PIN itself yet, so this is how people reach whoever runs Glass Box.
+// Everyone can see these. WhatsApp is the full number in digits, such as 255712345678.
+const HELP = { whatsapp:"", email:"" };
+const ForgotPin=({phone,onBack})=>{
+  const text=encodeURIComponent(`Hello, I forgot my Glass Box PIN. My number is ${phone}.`);
+  const contact=(label,value,href)=>(
+    <a href={href} target="_blank" rel="noreferrer" style={{display:"flex",justifyContent:"space-between",gap:12,padding:"14px 0",borderBottom:`1px solid ${C.border}`,color:C.text,textDecoration:"none"}}>
+      <span>{label}</span><span style={{color:C.accent,fontWeight:600,overflowWrap:"anywhere",textAlign:"right"}}>{value}</span>
+    </a>
+  );
+  return (
+    <>
+      <p style={{margin:"0 0 12px"}}>Forgot your PIN? Contact us and we'll help you get back in.</p>
+      <div style={{marginBottom:24}}>
+        {HELP.whatsapp&&contact("WhatsApp","+"+HELP.whatsapp,`https://wa.me/${HELP.whatsapp}?text=${text}`)}
+        {HELP.email&&contact("Email",HELP.email,`mailto:${HELP.email}?subject=${encodeURIComponent("Forgot my Glass Box PIN")}&body=${text}`)}
+      </div>
+      <Btn full onClick={onBack}>Back to sign in</Btn>
+    </>
+  );
+};
 
 // ── Panel Error Boundary ─────────────────────────────────────────────────────
 class PanelErrorBoundary extends React.Component {
