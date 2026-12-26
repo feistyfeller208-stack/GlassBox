@@ -9,7 +9,7 @@ Do these in order. Nothing here deletes payments, members, groups or loans.
 1. **Prepare the database.** Done on 24 December 2026 with `20261224170243_server_functions.sql`. The app that was live before keeps working. It also marks the four sample groups (`is_example`), which the app lists with the other groups.
 2. **Update the email function, then the app.**
    - The email function: done on 24 December 2026. The live copy has the sender address written into it as a fallback, because the address doesn't belong in this public repo. Before deploying `functions/send-email-otp` from here, add the function secret `SENDER_EMAIL` (the address Brevo sends from), or no emails go out.
-   - The delete vote: run `20261226090000_vote_to_delete_group.sql`. The new app's "Delete group" needs it.
+   - The delete vote: done on 26 December 2026 with `20261226081820_vote_to_delete_group.sql`. The new app's "Delete group" needs it.
    - Publish the new app and check that you can sign in, open a group and record a payment.
 3. **Lock the tables.** Run `20261226100000_lock_down_tables.sql`. Until then an admin could still delete a group without asking, by going around the app. From here the old app no longer works, so anyone with it still open has to reopen it.
 
