@@ -13,7 +13,7 @@ Do these in order. Nothing here deletes payments, members, groups or loans.
    - The new app was published on 26 December 2026.
    - Resetting a PIN by email: done on 26 December 2026 with `20261226085309_reset_pin_by_email.sql` and `functions/reset-pin`. The live function has the same sender address fallback as the other one, so set `SENDER_EMAIL` before deploying it from here.
 3. **Lock the tables.** Done on 26 December 2026 with `20261226094950_lock_down_tables.sql`. The app can only read what its user may see and send chat messages, and everything else goes through the functions. The rules from before are in `tests/baseline.sql`, in case they are ever needed.
-4. **Warn about a payment reference used twice.** Run `20261226100000_repeated_payment_reference.sql`, then publish the app. Either works without the other.
+4. **Warn about a payment reference used twice.** Done on 26 December 2026 with `20261226100043_repeated_payment_reference.sql`, and the app was published after it.
 
 `20261224161754_block_anon_reading_profile_emails_and_codes.sql` is already live.
 
