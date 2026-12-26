@@ -18,7 +18,7 @@ test("only Close Cycle and the other actions can write: no user can change a tab
   for (const u of [g.admin, member, outsider]) for (const t of tables) {
     await assert.rejects(u.run(`update ${t} set id = id where true`), denied, "update " + t);
     if (t !== "messages") await assert.rejects(u.run(`insert into ${t} default values`), denied, "insert " + t);
-    if (t !== "groups") await assert.rejects(u.run(`delete from ${t} where true`), denied, "delete " + t);
+    await assert.rejects(u.run(`delete from ${t} where true`), denied, "delete " + t);
   }
 });
 
@@ -39,7 +39,7 @@ test("ordinary members and outsiders can't run admin actions", async () => {
   const cycle = (await g.cycle()).id, loan = (await g.loan()).id;
   const actions = [["record_payment", { p_member_id: g.members.Amina, p_amount: 1 }], ["record_loan_payment", { p_loan_id: loan, p_amount: 1 }], ["close_cycle", { p_cycle_id: cycle }], ["close_cycle_plan", { p_cycle_id: cycle }],
     ["disburse_loan", { p_loan_id: loan }], ["start_round", { p_group_id: g.id, p_queue: [g.members.Amina] }], ["add_member", { p_group_id: g.id, p_phone: outsider.phone }],
-    ["start_removal", { p_member_id: g.members.Chiku }], ["create_vote", { p_group_id: g.id, p_question: "?" }], ["update_group_settings", { p_group_id: g.id, p_name: "x", p_description: "" }]];
+    ["start_removal", { p_member_id: g.members.Chiku }], ["create_vote", { p_group_id: g.id, p_question: "?" }], ["delete_group", { p_group_id: g.id }], ["update_group_settings", { p_group_id: g.id, p_name: "x", p_description: "" }]];
   for (const [fn, args] of actions) for (const u of [member, outsider]) await assert.rejects(u.rpc(fn, args), /Only the group admin/, fn);
   await assert.rejects(outsider.rpc("request_loan", { p_group_id: g.id, p_amount: 1, p_cycles: 1, p_reason: "x" }), /Only members/);
   await assert.rejects(g.admin.rpc("close_cycle", { p_cycle_id: crypto.randomUUID() }), /Only the group admin/);
@@ -51,12 +51,6 @@ test("chat: as yourself only, never as System", async () => {
   assert.equal((await send(member)).length, 1);
   await assert.rejects(send(member, { system: true }), denied); await assert.rejects(send(member, { user_name: "System" }), denied);
   await assert.rejects(send(member, { user_name: "Amina" }), denied); await assert.rejects(send(member, { user_id: g.admin.id }), denied); await assert.rejects(send(outsider), denied);
-});
-
-test("only the admin can delete a group", async () => {
-  const h = await db.addGroup(["Amina", "Baraka"], { percent: 50 }); await h.payAll(); await h.close();
-  assert.equal((await h.user("Baraka").run("delete from groups where id = $1 returning id", [h.id])).length, 0);
-  assert.equal((await h.admin.run("delete from groups where id = $1 returning id", [h.id])).length, 1);
 });
 
 test("a sign-up that stopped halfway gets its profile on the next sign-in", async () => {
@@ -79,7 +73,7 @@ test("email codes: five tries, then a new code is needed", async () => {
 });
 
 test("step 1 on its own leaves the app that is live now working, but its Close Cycle can't leave false payout rows", async () => {
-  const old = await makeDb({ upTo: "server_functions" }); const h = await old.addGroup(["Amina", "Baraka"]); const a = h.admin, c = await h.cycle();
+  const old = await makeDb({ upTo: "vote_to_delete" }); const h = await old.addGroup(["Amina", "Baraka"]); const a = h.admin, c = await h.cycle();
   await a.run("insert into contributions (group_id, member_id, user_id, member_name, amount, type, cycle_id) values ($1, $2, $3, 'Baraka', 100000, 'contribution', $4)", [h.id, h.members.Baraka, h.user("Baraka").id, c.id]);
   assert.equal((await a.run("update slots set paid = 100000, status = 'paid' where cycle_id = $1 and member_id = $2 returning id", [c.id, h.members.Baraka])).length, 1);
   assert.equal((await old.as(null, "anon").run("select id, name, phone from profiles where phone = $1", [h.user("Baraka").phone])).length, 1);

@@ -133,3 +133,44 @@ test("names with quotes, line breaks and emoji keep the audit chain valid", asyn
   await g.payAll(); await g.close();
   assert.equal(await verifyChain(await g.admin.run("select * from audit_log where group_id = $1 order by created_at, id", [g.id])), true);
 });
+
+const exists = async g => !!(await g.group());
+const askToDelete = g => g.admin.rpc("delete_group", { p_group_id: g.id });
+
+test("deleting a group: it goes only when every other member has said yes", async () => {
+  const g = await db.addGroup(four, { percent: 50 }); await g.payAll(); await g.close();
+  assert.equal(await askToDelete(g), "voting"); assert.ok(await exists(g), "asking deletes nothing");
+  assert.match((await g.vote()).description, /There was TZS 200,000 in the pool/);
+  assert.match((await g.messages()).at(-1), /Amina asked to delete this group/);
+  await assert.rejects(askToDelete(g), /already voting/); await assert.rejects(g.vote_("Amina"), /already yes/);
+  await g.vote_("Baraka"); await g.vote_("Chiku"); await assert.rejects(g.vote_("Chiku"), /already voted/);
+  assert.ok(await exists(g), "one answer is still missing");
+  await g.vote_("Daudi"); assert.ok(!await exists(g));
+  for (const t of ["members", "cycles", "slots", "contributions", "tranches", "votes", "messages", "audit_log"]) assert.equal((await db.rows(`select 1 from ${t} where group_id = $1`, [g.id])).length, 0, t);
+});
+
+test("deleting a group: one No keeps it, and the admin can take the request back or ask again", async () => {
+  const g = await db.addGroup(four); await askToDelete(g); await g.vote_("Baraka"); await g.vote_("Chiku", "nay");
+  assert.equal((await g.vote()).status, "closed"); assert.match((await g.messages()).at(-1), /The group stays/);
+  await assert.rejects(g.vote_("Daudi"), /closed/); assert.ok(await exists(g));
+  assert.equal(await askToDelete(g), "voting"); const again = (await g.vote()).id;
+  await g.admin.rpc("close_vote", { p_vote_id: again }); await assert.rejects(g.vote_("Baraka"), /closed/); assert.ok(await exists(g));
+  assert.equal(await verifyChain(await g.admin.run("select * from audit_log where group_id = $1 order by created_at, id", [g.id])), true);
+});
+
+test("deleting a group: someone who joins during the vote is asked too, and someone removed no longer counts", async () => {
+  const g = await db.addGroup(four); await askToDelete(g); const ask = (await g.vote()).id;
+  const say = (name, vote) => g.user(name).rpc("cast_vote", { p_vote_id: vote, p_choice: "yea" });
+  const neema = await db.addUser("Neema"); await g.admin.rpc("add_member", { p_group_id: g.id, p_phone: neema.phone });
+  await say("Baraka", ask); await say("Chiku", ask); await neema.rpc("cast_vote", { p_vote_id: ask, p_choice: "yea" }); assert.ok(await exists(g));
+  await removeVote(g, "Daudi"); const removal = (await db.rows("select id from votes where group_id = $1 and removal_member_id is not null", [g.id]))[0].id;
+  await say("Amina", removal); await say("Baraka", removal); assert.ok(await exists(g)); await say("Chiku", removal);
+  assert.ok(!await exists(g), "Daudi was the last one still to answer");
+});
+
+test("deleting a group: an admin on their own can, but not by removing people whose money is in the records", async () => {
+  const alone = await db.addGroup(["Amina"]); assert.equal(await askToDelete(alone), "deleted"); assert.ok(!await exists(alone));
+  const g = await db.addGroup(["Amina", "Baraka"]); await g.pay("Baraka");
+  await removeVote(g, "Baraka"); await g.vote_("Amina"); assert.equal((await g.member("Baraka")).status, "removed");
+  await assert.rejects(askToDelete(g), /other people's money/); assert.ok(await exists(g));
+});

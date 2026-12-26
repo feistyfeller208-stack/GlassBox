@@ -11,6 +11,9 @@ const SUPA_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsI
 
 const headers = { "Content-Type":"application/json", "apikey":SUPA_KEY, "Authorization":`Bearer ${SUPA_KEY}` };
 
+// fetch only fails outright when the server can't be reached
+const reach = (...args) => fetch(...args).catch(() => { throw Object.assign(new Error("No internet. Check your connection and try again."), { offline:true }); });
+
 let _token = localStorage.getItem("gb_token") || null;
 let _userId = localStorage.getItem("gb_uid") || null;
 let _onSessionExpired = null;
@@ -32,7 +35,7 @@ function refreshSession() {
   if (!_refreshing) _refreshing = (async () => {
     const refresh_token = localStorage.getItem("gb_refresh");
     if (!refresh_token) return false;
-    const res = await fetch(`${SUPA_URL}/auth/v1/token?grant_type=refresh_token`, { method:"POST", headers:{ "Content-Type":"application/json", "apikey":SUPA_KEY }, body:JSON.stringify({ refresh_token }) });
+    const res = await reach(`${SUPA_URL}/auth/v1/token?grant_type=refresh_token`, { method:"POST", headers:{ "Content-Type":"application/json", "apikey":SUPA_KEY }, body:JSON.stringify({ refresh_token }) });
     if (res.ok) { setSession(await res.json()); return true; }
     if (res.status >= 500 || res.status === 429) throw new Error("Could not reach the server. Try again.");
     return false;
@@ -42,7 +45,7 @@ function refreshSession() {
 
 // Fetch as the signed-in user, renewing an expired session first if needed
 async function authFetch(url, opts = {}) {
-  const send = () => fetch(url, { ...opts, headers:{ ...headers, ...opts.headers, "Authorization":`Bearer ${_token}` } });
+  const send = () => reach(url, { ...opts, headers:{ ...headers, ...opts.headers, "Authorization":`Bearer ${_token}` } });
   const expired = res => res.status === 401 || (res.status === 403 && url.includes("/auth/v1/"));
   let res = await send();
   if (expired(res) && await refreshSession()) res = await send();
@@ -52,14 +55,14 @@ async function authFetch(url, opts = {}) {
 
 async function sbFetch(path, { auth=false, ...opts } = {}) {
   const url = `${SUPA_URL}/rest/v1/${path}`;
-  const res = auth ? await authFetch(url, opts) : await fetch(url, { ...opts, headers:{ ...headers, ...opts.headers } });
+  const res = auth ? await authFetch(url, opts) : await reach(url, { ...opts, headers:{ ...headers, ...opts.headers } });
   if (!res.ok) { const e = await res.json().catch(()=>({})); throw new Error(e.message || res.statusText); }
   const text = await res.text(); // empty when there is nothing to return
   return text ? JSON.parse(text) : null;
 }
 
 async function sbAuth(path, body) {
-  const res = await fetch(`${SUPA_URL}/auth/v1/${path}`, { method:"POST", headers:{ "Content-Type":"application/json", "apikey":SUPA_KEY }, body:JSON.stringify(body) });
+  const res = await reach(`${SUPA_URL}/auth/v1/${path}`, { method:"POST", headers:{ "Content-Type":"application/json", "apikey":SUPA_KEY }, body:JSON.stringify(body) });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error_description || data.msg || "Auth error");
   return data;
@@ -78,7 +81,6 @@ const db = {
     }
   },
   insert: (table, data) => sbFetch(`${table}`, { auth:true, method:"POST", headers:{ "Prefer":"return=representation" }, body:JSON.stringify(data) }),
-  delete: (table, query) => sbFetch(`${table}?${query}`, { auth:true, method:"DELETE" }),
 };
 
 // Everything that moves money or changes a group is one database function (supabase/migrations),
@@ -218,11 +220,31 @@ function PinPad({value,onChange,label}) {
 }
 
 // Loading spinner
-const Spinner=()=>(
-  <div style={{display:"flex",alignItems:"center",justifyContent:"center",height:200}}>
-    <div style={{width:28,height:28,border:`3px solid ${C.border}`,borderTopColor:C.accent,borderRadius:"50%",animation:"spin 1s linear infinite"}}/>
+// Grey shapes where the content will be, shown until it has loaded
+const Bone=({w,h=15,style})=><div className="bone" style={{width:w,maxWidth:"100%",height:h,...style}}/>;
+const BoneRows=({n=3})=>Array.from({length:n},(_,i)=>(
+  <div key={i} style={{display:"flex",justifyContent:"space-between",gap:16,borderBottom:`1px solid ${C.border}`,padding:"17px 0"}}>
+    <div style={{flex:1}}><Bone w={[150,120,170][i%3]}/><Bone w={[105,140,90][i%3]} h={12} style={{marginTop:9}}/></div>
+    <div style={{display:"flex",flexDirection:"column",alignItems:"flex-end"}}><Bone w={92}/><Bone w={58} h={12} style={{marginTop:9}}/></div>
+  </div>
+));
+const Loading=({offline,children})=><div aria-busy="true" aria-label="Loading">{children}{offline&&<Banner>No internet. This will load when you're back online.</Banner>}</div>;
+const Banner=({children})=>(
+  <div role="status" style={{position:"fixed",left:16,right:16,bottom:"calc(80px + env(safe-area-inset-bottom,0px))",zIndex:300,display:"flex",justifyContent:"center",pointerEvents:"none"}}>
+    <div style={{background:C.text,color:"#fff",borderRadius:8,padding:"12px 16px",fontSize:15,maxWidth:440}}>{children}</div>
   </div>
 );
+
+// While there is no internet, keeps trying, so the screen fills in by itself
+function useRetry(waiting, load) {
+  useEffect(()=>{
+    if(!waiting)return;
+    let busy=false;
+    const again=async()=>{ if(busy)return; busy=true; await load(); busy=false; };
+    const t=setInterval(again,4000); window.addEventListener("online",again);
+    return ()=>{ clearInterval(t); window.removeEventListener("online",again); };
+  },[waiting]);
+}
 
 function useAsync(fn, deps=[]) {
   const [data,setData]=useState(null);
@@ -387,17 +409,28 @@ function Nav({view,setView}) {
 // ─────────────────────────────────────────────────────────────────────────────
 // HOME
 // ─────────────────────────────────────────────────────────────────────────────
+const HOME_TOP={background:C.accent,color:"#fff",margin:"0 -20px",padding:"22px 20px 24px"};
+// index.html draws the same shapes while the app itself is loading
+const HomeLoading=({name,offline})=>(
+  <Loading offline={offline}>
+    <div className="dark" style={HOME_TOP}>
+      <div style={{fontSize:17,minHeight:25}}>{name?`Good day, ${name.split(" ")[0]}`:<Bone w={150} h={18}/>}</div>
+      <Bone w={110} style={{marginTop:26}}/><Bone w={230} h={34} style={{marginTop:10}}/><Bone w={160} style={{marginTop:14}}/>
+    </div>
+    <Bone w={100} h={18} style={{margin:"38px 0 8px"}}/>
+    <BoneRows/>
+  </Loading>
+);
 function Home({user,setView,setSelectedGroup}) {
   const [myGroups,setMyGroups]=useState([]);
   const [stats,setStats]=useState({contributed:0,received:0});
-  const [loading,setLoading]=useState(true);
-  const [failed,setFailed]=useState(false);
+  const [state,setState]=useState("loading"); // loading, offline, error or ready
 
   async function loadData() {
     try {
       const mems = await db.select("members",`user_id=eq.${user.id}&status=neq.removed&select=group_id`);
       const gids = mems.map(m=>m.group_id);
-      if (!gids.length) { setMyGroups([]); setFailed(false); setLoading(false); return; }
+      if (!gids.length) { setMyGroups([]); setState("ready"); return; }
       const groups = await db.select("groups",`id=in.(${gids.join(",")})&order=created_at.desc`);
       const cycles = await db.select("cycles",`group_id=in.(${gids.join(",")})&status=eq.open`);
       const slots = cycles.length ? await db.select("slots",`cycle_id=in.(${cycles.map(c=>c.id).join(",")})`) : [];
@@ -413,12 +446,12 @@ function Home({user,setView,setSelectedGroup}) {
       const contributed = myM.reduce((s,m)=>s+m.total_contributed,0);
       const received = myM.reduce((s,m)=>s+m.total_received,0);
       setStats({contributed,received});
-      setFailed(false);
-    } catch(e) { console.error(e); setFailed(true); }
-    setLoading(false);
+      setState("ready");
+    } catch(e) { console.error(e); setState(s=>s==="ready"?s:e.offline?"offline":"error"); } // keep what is already on screen
   }
 
   useEffect(()=>{ loadData(); },[user.id]);
+  useRetry(state==="offline",loadData);
 
   // Realtime — refresh when contributions or cycles change in my groups
   const groupIds = myGroups.map(g=>g.id).sort().join(",");
@@ -428,17 +461,19 @@ function Home({user,setView,setSelectedGroup}) {
     return subscribe([["contributions",mine],["cycles",mine]], loadData);
   },[groupIds]);
 
-  if(loading) return <Spinner/>;
+  if(state==="loading"||state==="offline") return <HomeLoading name={user.name} offline={state==="offline"}/>;
   return (
     <div>
-      <div style={{background:C.accent,color:"#fff",margin:"0 -20px",padding:"22px 20px 24px"}}>
+      <div style={HOME_TOP}>
         <div style={{fontSize:17}}>Good day, {user.name.split(" ")[0]}</div>
-        <div style={{marginTop:22,fontSize:15}}>You have put in</div>
-        <div style={{fontSize:36,fontWeight:700,lineHeight:1.15,letterSpacing:"-.01em",fontVariantNumeric:"tabular-nums"}}>{fmt(stats.contributed)}</div>
-        <div style={{marginTop:8,fontSize:15}}>and received {fmt(stats.received)}</div>
+        {state==="ready"&&<>
+          <div style={{marginTop:22,fontSize:15}}>You have put in</div>
+          <div style={{fontSize:36,fontWeight:700,lineHeight:1.15,letterSpacing:"-.01em",fontVariantNumeric:"tabular-nums"}}>{fmt(stats.contributed)}</div>
+          <div style={{marginTop:8,fontSize:15}}>and received {fmt(stats.received)}</div>
+        </>}
       </div>
       <Section title="My groups" action={<Link onClick={()=>setView("create-group")}>New group</Link>}>
-        {failed&&myGroups.length===0
+        {state==="error"
           ?<><Empty>Your groups could not be loaded.</Empty><Btn onClick={loadData}>Try again</Btn></>
           :myGroups.length===0
           ?<><Empty>You are not in any groups yet.</Empty><Btn onClick={()=>setView("create-group")}>Create a group</Btn></>
@@ -459,28 +494,28 @@ function GroupBrowser({user,setView,setSelectedGroup}) {
   const [groups,setGroups]=useState([]);
   const [myGroupIds,setMyGroupIds]=useState([]);
   const [search,setSearch]=useState("");
-  const [loading,setLoading]=useState(true);
-  const [failed,setFailed]=useState(false);
+  const [state,setState]=useState("loading"); // loading, offline, error or ready
+  const [asked,setAsked]=useState(null); // the group they tapped but are not in
 
   function load(){
     return Promise.all([
       rpc("browse_groups"),
       db.select("members","user_id=eq."+user.id+"&status=neq.removed&select=group_id"),
-    ]).then(([rows,myMems])=>{ setGroups(rows); setMyGroupIds(myMems.map(m=>m.group_id)); setFailed(false); })
-      .catch(e=>{ console.error(e); setFailed(true); }).finally(()=>setLoading(false));
+    ]).then(([rows,myMems])=>{ setGroups(rows); setMyGroupIds(myMems.map(m=>m.group_id)); setState("ready"); })
+      .catch(e=>{ console.error(e); setState(e.offline?"offline":"error"); });
   }
   useEffect(()=>{ load(); },[]);
+  useRetry(state==="offline",load);
+  useEffect(()=>{ if(!asked)return; const t=setTimeout(()=>setAsked(null),5000); return ()=>clearTimeout(t); },[asked]);
 
   const filtered = groups.filter(g=>g.name.toLowerCase().includes(search.toLowerCase()));
-  if(loading) return <Spinner/>;
   const mine = filtered.filter(g=>g.is_admin||myGroupIds.includes(g.id));
   const others = filtered.filter(g=>!mine.includes(g));
   const list = groups=>groups.map(g=>(
-    <Row key={g.id} title={g.name} onClick={mine.includes(g)?()=>{setSelectedGroup(g.id);setView("group-detail");}:undefined}
+    <Row key={g.id} title={g.name} onClick={()=>{ if(mine.includes(g)){setSelectedGroup(g.id);setView("group-detail");} else setAsked({name:g.name}); }}
       value={fmt(g.contribution_amount)} note={g.payout_schedule==="weekly"?"every week":"every month"}
       sub={<>{g.member_count} member{g.member_count===1?"":"s"}, admin {g.is_admin?"is you":g.admin_name}{g.description&&<><br/>{g.description}</>}</>}/>
   ));
-  const joinable = others.filter(g=>!g.is_example), samples = others.filter(g=>g.is_example);
   return (
     <div style={{paddingTop:24}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:18}}>
@@ -488,11 +523,12 @@ function GroupBrowser({user,setView,setSelectedGroup}) {
         <Btn size="sm" onClick={()=>setView("create-group")}>New group</Btn>
       </div>
       <Inp aria-label="Search groups" placeholder="Search groups..." value={search} onChange={e=>setSearch(e.target.value)}/>
-      {failed&&<><Empty>Groups could not be loaded.</Empty><Btn onClick={load}>Try again</Btn></>}
-      {!failed&&!filtered.length&&<Empty>No groups found.</Empty>}
+      {(state==="loading"||state==="offline")&&<Loading offline={state==="offline"}><Bone w={100} h={18} style={{margin:"6px 0 8px"}}/><BoneRows n={5}/></Loading>}
+      {state==="error"&&<><Empty>Groups could not be loaded.</Empty><Btn onClick={load}>Try again</Btn></>}
+      {state==="ready"&&!filtered.length&&<Empty>No groups found.</Empty>}
       {mine.length>0&&<Section title="My groups" first>{list(mine)}</Section>}
-      {joinable.length>0&&<Section title="Other groups" first={!mine.length}><div style={small}>To join one, ask its admin to add you.</div>{list(joinable)}</Section>}
-      {samples.length>0&&<Section title="What a group looks like" first={!mine.length&&!joinable.length}><div style={small}>Samples to look at, not groups you can join.</div>{list(samples)}</Section>}
+      {others.length>0&&<Section title="Other groups" first={!mine.length}>{list(others)}</Section>}
+      {asked&&<Banner>To join {asked.name}, ask its admin to add you.</Banner>}
     </div>
   );
 }
@@ -595,6 +631,22 @@ function CreateGroup({user,setView,onGroupCreated,onUserUpdate}) {
 // GROUP DETAIL — WhatsApp style with live data
 // ─────────────────────────────────────────────────────────────────────────────
 const PANEL_TITLES={details:"Group details","my-status":"My status",members:"Members",transactions:"Transactions",loans:"Loans",votes:"Votes",audit:"Audit log",settings:"Group settings"};
+const ATTENTION={borderBottom:`1px solid ${C.border}`,padding:"2px 16px 2px 20px",display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,flexShrink:0,fontSize:15};
+const GroupLoading=({offline,onBack})=>(
+  <Loading offline={offline}>
+    <div className="screen" style={{display:"flex",flexDirection:"column"}}>
+      <div style={{borderBottom:`1px solid ${C.border}`,padding:"8px 20px 8px 14px",display:"flex",alignItems:"center",gap:12}}>
+        <Back onClick={onBack}/>
+        <div style={{flex:1}}><Bone w={150} h={17}/><Bone w={100} h={12} style={{marginTop:8}}/></div>
+        <div style={{display:"flex",flexDirection:"column",alignItems:"flex-end"}}><Bone w={88} h={17}/><Bone w={60} h={12} style={{marginTop:8}}/></div>
+      </div>
+      <div style={{flex:1,overflow:"hidden",background:C.surface,padding:"14px 16px",display:"flex",flexDirection:"column",justifyContent:"flex-end",gap:10}}>
+        {[[210,42],[250,64],[170,42,1],[230,64,1],[190,42],[260,64],[200,42,1]].map(([w,h,me],i)=><Bone key={i} w={w} h={h} style={{borderRadius:10,flexShrink:0,alignSelf:me?"flex-end":"flex-start"}}/>)}
+      </div>
+      <div style={{borderTop:`1px solid ${C.border}`,padding:"8px 12px 8px 56px"}}><Bone w="100%" h={48} style={{borderRadius:8}}/></div>
+    </div>
+  </Loading>
+);
 function GroupDetail({user,groupId,setView}) {
   const [group,setGroup]=useState(null);
   const [members,setMembers]=useState([]);
@@ -613,7 +665,7 @@ function GroupDetail({user,groupId,setView}) {
   const [modal,setModal]=useState(null);
   const [repayLoan,setRepayLoan]=useState(null); // the loan the payment form opens on
   const [text,setText]=useState("");
-  const [loading,setLoading]=useState(true);
+  const [state,setState]=useState("loading"); // loading, offline, error, gone or ready
   const bottomRef=useRef(null);
   const historyReady=useRef(false);
 
@@ -632,13 +684,14 @@ function GroupDetail({user,groupId,setView}) {
   }
 
   async function loadAll() {
+    let offline=false;
     try {
       const [g] = await db.select("groups",`id=eq.${groupId}`);
-      if(!g){setLoading(false);return;}
+      if(!g){setState("gone");return;}
       setGroup(g);
 
       // Fetch in parallel. If one request fails, keep what is on screen rather than showing it as empty.
-      const failed = e=>{console.error("load error:",e);return null;};
+      const failed = e=>{console.error("load error:",e);offline=offline||!!e.offline;return null;};
       const [mems,cycles] = await Promise.all([
         db.select("members",`group_id=eq.${groupId}&order=joined_at.asc`).catch(failed),
         db.select("cycles",`group_id=eq.${groupId}&status=eq.open&limit=1`).catch(failed),
@@ -658,13 +711,14 @@ function GroupDetail({user,groupId,setView}) {
       ]);
       if(sl)setCycleSlots(sl); if(sv)setServed(sv); if(contribs)setContribs(contribs);
       if(tr)setTranches(tr); if(ls)setLoans(ls); if(vs)setVotes(vs);
-    } catch(e){console.error("loadAll error:",e);}
-    setLoading(false);
+      setState(s=>offline&&s!=="ready"?"offline":"ready"); // never show a half-loaded group as the whole picture
+    } catch(e){console.error("loadAll error:",e);setState(s=>s==="ready"?s:e.offline?"offline":"error");}
   }
 
   useEffect(()=>{ loadAll(); },[groupId]);
+  useRetry(state==="offline",loadAll);
   const newestId=messages[messages.length-1]?.id;
-  useEffect(()=>{ bottomRef.current?.scrollIntoView({behavior:"smooth"}); },[newestId]);
+  useEffect(()=>{ bottomRef.current?.scrollIntoView({behavior:"smooth"}); },[newestId,state]);
 
   // Poll for new messages
   useEffect(()=>{
@@ -678,11 +732,11 @@ function GroupDetail({user,groupId,setView}) {
     return subscribe([["contributions",mine],["slots",mine],["loans",mine],["votes",mine],["groups","id=eq."+groupId]], ()=>loadAll());
   },[groupId]);
 
-  if(loading) return <Spinner/>;
-  if(!group) return (
+  if(state==="loading"||state==="offline") return <GroupLoading offline={state==="offline"} onBack={()=>setView("groups")}/>;
+  if(state!=="ready") return (
     <div style={{padding:"32px 20px"}}>
-      <div style={{fontWeight:600,marginBottom:16}}>This group could not be loaded.</div>
-      <div style={{display:"flex",gap:10}}><Btn onClick={loadAll}>Try again</Btn><Btn variant="plain" onClick={()=>setView("groups")}>Back to groups</Btn></div>
+      <div style={{fontWeight:600,marginBottom:16}}>{state==="gone"?"This group is no longer here. It was deleted, or you are no longer in it.":"This group could not be loaded."}</div>
+      <div style={{display:"flex",gap:10}}>{state==="error"&&<Btn onClick={loadAll}>Try again</Btn>}<Btn variant={state==="error"?"plain":"primary"} onClick={()=>setView("groups")}>Back to groups</Btn></div>
     </div>
   );
 
@@ -693,6 +747,7 @@ function GroupDetail({user,groupId,setView}) {
   const paidSlots = cycleSlots.filter(s=>s.status==="paid");
   const pool = poolBalance(contributions,groupId);
   const heldTranches = tranches.filter(t=>t.status==="held");
+  const deleteVote = votes.find(v=>v.deletes_group&&v.status==="open");
 
   async function loadEarlierMessages() {
     if(!hasMoreMsgs||loadingMore)return;
@@ -718,7 +773,7 @@ function GroupDetail({user,groupId,setView}) {
 
   // Runs an action on the server, then shows the group as it now is, whether or not it worked
   async function act(fn,args) {
-    try { await rpc(fn,args); } finally { await loadAll(); }
+    try { return await rpc(fn,args); } finally { await loadAll(); }
   }
   const closeModal=()=>{setModal(null);setRepayLoan(null);};
 
@@ -738,7 +793,7 @@ function GroupDetail({user,groupId,setView}) {
         </div>
         <div style={{padding:"16px 20px"}}>
           <PanelErrorBoundary onBack={()=>setPanel(null)}>
-            {panel==="menu"&&<MenuPanel isAdmin={isAdmin} setPanel={setPanel} groupId={groupId} setView={setView}/>}
+            {panel==="menu"&&<MenuPanel isAdmin={isAdmin} alone={!activeMembers.some(m=>m.user_id!==group.admin_id)} deleteVote={deleteVote} setPanel={setPanel} groupId={groupId} setView={setView} act={act}/>}
             {panel==="details"&&<DetailsPanel group={group} activeCycle={activeCycle} cycleSlots={cycleSlots} heldTranches={heldTranches} pool={pool} isAdmin={isAdmin} activeMembers={activeMembers} onStartNewRound={queue=>act("start_round",{p_group_id:groupId,p_queue:queue.map(m=>m.id)})}/>}
             {panel==="my-status"&&<MyStatusPanel group={group} activeCycle={activeCycle} cycleSlots={cycleSlots} contributions={contributions} tranches={tranches} loans={loans} user={user} members={members} served={served}/>}
             {panel==="members"&&<MembersPanel members={members} activeMembers={activeMembers} group={group} user={user} votes={votes} isAdmin={isAdmin} act={act}/>}
@@ -772,8 +827,10 @@ function GroupDetail({user,groupId,setView}) {
       </div>
 
       {/* What needs attention */}
-      {(group.status==="round-complete"||(activeCycle&&paidSlots.length<cycleSlots.length))&&(
-        <div style={{borderBottom:`1px solid ${C.border}`,padding:"2px 16px 2px 20px",display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,flexShrink:0,fontSize:15}}>
+      {deleteVote?(
+        <div style={ATTENTION}><span>{isAdmin?"The group is voting on your request to delete it":`${deleteVote.created_by_name} wants to delete this group`}</span><Link onClick={()=>setPanel("votes")} style={{flexShrink:0}}>{isAdmin?"See votes":"Vote"}</Link></div>
+      ):(group.status==="round-complete"||(activeCycle&&paidSlots.length<cycleSlots.length))&&(
+        <div style={ATTENTION}>
           <span>{group.status==="round-complete"?"Agree on the next round here in the chat.":`${cycleSlots.length-paidSlots.length} of ${cycleSlots.length} have not paid yet`}</span>
           <Link onClick={()=>setPanel("details")}>{group.status==="round-complete"?"Details":"See who"}</Link>
         </div>
@@ -831,11 +888,11 @@ function GroupDetail({user,groupId,setView}) {
 // ─────────────────────────────────────────────────────────────────────────────
 // PANELS
 // ─────────────────────────────────────────────────────────────────────────────
-function MenuPanel({isAdmin,setPanel,groupId,setView}) {
+function MenuPanel({isAdmin,alone,deleteVote,setPanel,groupId,setView,act}) {
   const [deleteConfirm,setDeleteConfirm]=useState(false);
+  // Goes at once when the admin is on their own. Otherwise everyone else is asked first.
   async function deleteGroup(){
-    await db.delete("groups",`id=eq.${groupId}`);
-    setView("groups");
+    if(await act("delete_group",{p_group_id:groupId})==="deleted")setView("groups"); else setPanel("votes");
   }
   return (
     <div>
@@ -844,7 +901,14 @@ function MenuPanel({isAdmin,setPanel,groupId,setView}) {
           {PANEL_TITLES[id]}<span style={{color:C.muted,display:"flex"}}><Icon d="M9 6l6 6-6 6"/></span>
         </button>
       ))}
-      {isAdmin&&<div style={{marginTop:24}}>{!deleteConfirm?<Link color={C.red} onClick={()=>setDeleteConfirm(true)}>Delete group</Link>:<><div style={{marginBottom:12}}>This deletes the group and all its records for every member. It cannot be undone.</div><div style={{display:"flex",gap:10}}><Btn variant="danger" onClick={deleteGroup}>Delete group for good</Btn><Btn variant="plain" onClick={()=>setDeleteConfirm(false)}>Cancel</Btn></div></>}</div>}
+      {isAdmin&&<div style={{marginTop:24}}>
+        {deleteVote?<><div>You asked the group to delete it. It goes once every member has said yes.</div><Link onClick={()=>setPanel("votes")}>See votes</Link></>
+        :!deleteConfirm?<Link color={C.red} onClick={()=>setDeleteConfirm(true)}>Delete group</Link>
+        :<>
+          <div style={{marginBottom:12}}>{alone?"This deletes the group and all its records. It cannot be undone.":"Every member has to agree first, because the records go for all of you. If one person says no, the group stays."}</div>
+          <div style={{display:"flex",gap:10}}><Btn variant="danger" onClick={deleteGroup}>{alone?"Delete group for good":"Ask the group"}</Btn><Btn variant="plain" onClick={()=>setDeleteConfirm(false)}>Cancel</Btn></div>
+        </>}
+      </div>}
     </div>
   );
 }
@@ -1079,7 +1143,8 @@ function VoteCard({vote,user,members,isAdmin,onVote,onCloseVote}) {
   const yeas=choices.filter(c=>c.choice==="yea");
   const nays=choices.filter(c=>c.choice==="nay");
   const myVote=choices.find(c=>c.user_id===user.id);
-  const canVote=!myVote&&vote.status==="open"&&!!members.find(m=>m.user_id===user.id);
+  // Whoever asks to delete the group has already answered
+  const canVote=!myVote&&vote.status==="open"&&!!members.find(m=>m.user_id===user.id)&&!(vote.deletes_group&&isAdmin);
 
   // Map user ids to names using members list
   const nameOf=uid=>members.find(m=>m.user_id===uid)?.name||"Unknown";
@@ -1094,9 +1159,9 @@ function VoteCard({vote,user,members,isAdmin,onVote,onCloseVote}) {
       {/* Tap a count to see who voted that way */}
       {voters.length>0&&<div style={{...small,marginBottom:8}}>{voters.map(c=>nameOf(c.user_id)).join(", ")}</div>}
       <div style={{display:"flex",gap:8,alignItems:"center"}}>
-        {canVote&&<><Btn size="sm" onClick={()=>onVote(vote.id,"yea")}>Yes</Btn><Btn size="sm" variant="plain" onClick={()=>onVote(vote.id,"nay")}>No</Btn></>}
+        {canVote&&<><Btn size="sm" variant={vote.deletes_group?"danger":"primary"} onClick={()=>onVote(vote.id,"yea")}>{vote.deletes_group?"Yes, delete it":"Yes"}</Btn><Btn size="sm" variant="plain" onClick={()=>onVote(vote.id,"nay")}>{vote.deletes_group?"No, keep it":"No"}</Btn></>}
         {myVote&&<span>You voted {myVote.choice==="yea"?"Yes":"No"}</span>}
-        {isAdmin&&vote.status==="open"&&<Link style={{marginLeft:"auto"}} onClick={onCloseVote}>End vote</Link>}
+        {isAdmin&&vote.status==="open"&&<Link style={{marginLeft:"auto"}} onClick={onCloseVote}>{vote.deletes_group?"Cancel request":"End vote"}</Link>}
       </div>
     </Row>
   );
@@ -1140,15 +1205,15 @@ function AuditPanel({groupId}) {
   const [logs,setLogs]=useState([]);
   const [valid,setValid]=useState(null);
   const [error,setError]=useState("");
-  const [loading,setLoading]=useState(true);
-  useEffect(()=>{
-    db.selectAll("audit_log",`group_id=eq.${groupId}&order=created_at.asc,id.asc`).then(rows=>{
-      setLogs(rows); setLoading(false);
-      return verifyChain(rows).then(setValid);
-    }).catch(e=>{setError(e.message);setLoading(false);});
-  },[groupId]);
-  if(loading)return <Spinner/>;
-  if(error)return <Err>Could not load the audit log: {error}</Err>;
+  const [state,setState]=useState("loading"); // loading, offline, error or ready
+  const load=()=>db.selectAll("audit_log",`group_id=eq.${groupId}&order=created_at.asc,id.asc`).then(rows=>{
+    setLogs(rows); setState("ready");
+    return verifyChain(rows).then(setValid);
+  }).catch(e=>{setError(e.message);setState(e.offline?"offline":"error");});
+  useEffect(()=>{ load(); },[groupId]);
+  useRetry(state==="offline",load);
+  if(state==="loading"||state==="offline")return <Loading offline={state==="offline"}><BoneRows n={6}/></Loading>;
+  if(state==="error")return <Err>Could not load the audit log: {error}</Err>;
   return(
     <div>
       {valid===true&&<Note>Checked. No entry here has been altered.</Note>}
@@ -1165,7 +1230,7 @@ function CloseCycleModal({cycle,act,onClose}) {
   const {data:plan,error}=useAsync(()=>rpc("close_cycle_plan",{p_cycle_id:cycle.id}),[cycle.id]);
   return(
     <Modal title={`Close cycle ${cycle.number}?`} onClose={onClose}>
-      {error?<Err>{error}</Err>:!plan?<Spinner/>:<div style={{marginBottom:20}}>
+      {error?<Err>{error}</Err>:!plan?<Loading><Bone w="90%"/><Bone w="70%" style={{margin:"10px 0"}}/><Bone w="50%" style={{marginBottom:24}}/></Loading>:<div style={{marginBottom:20}}>
         {plan.unpaid.length>0&&<Err>{plan.unpaid.join(", ")} {plan.unpaid.length===1?"has":"have"} not paid and will be marked overdue.</Err>}
         {plan.payout.length>0
           ?<><strong>{plan.recipientName} gets {fmt(plan.net)}{plan.payout.length>1?"":" in full"}.</strong>{plan.payout.length>1&&<> {fmt(plan.payout[0].amount)} now, the rest over {plan.payout.length-1} more tranche{plan.payout.length>2?"s":""}.</>}</>
@@ -1283,14 +1348,14 @@ function Profile({user,onLogout}) {
   const [pinModal,setPinModal]=useState(false);
   const [pf,setPf]=useState({current:"",next:"",confirm:""});
   const [pinErr,setPinErr]=useState("");
-  const [loading,setLoading]=useState(true);
+  const [state,setState]=useState("loading"); // loading, offline, error or ready
   const [myGroups,setMyGroups]=useState([]);
 
   const [allLoans,setAllLoans]=useState([]);
   const [myMembers,setMyMembers]=useState([]);
 
-  useEffect(()=>{
-    (async()=>{
+  async function load(){
+    try {
       const all=await db.select("members",`user_id=eq.${user.id}`);
       const mems=all.filter(m=>m.status!=="removed");
       setMyMembers(mems);
@@ -1305,19 +1370,22 @@ function Profile({user,onLogout}) {
         const gs=await db.select("groups",`id=in.(${gids.join(",")})`);
         setMyGroups(gs);
         // Fetch ALL loans not just active
-        const ls=await db.select("loans",`member_id=in.(${mems.map(m=>m.id).join(",")})&order=requested_at.desc`).catch(()=>[]);
+        const ls=await db.select("loans",`member_id=in.(${mems.map(m=>m.id).join(",")})&order=requested_at.desc`).catch(e=>{if(e.offline)throw e;return [];});
         setAllLoans(ls);
         setActiveLoans(ls.filter(l=>l.status==="active"));
       }
-    })().catch(e=>console.error(e)).finally(()=>setLoading(false));
-  },[user.id]);
+      setState("ready");
+    } catch(e) { console.error(e); setState(e.offline?"offline":"error"); }
+  }
+  useEffect(()=>{ load(); },[user.id]);
+  useRetry(state==="offline",load);
 
   async function changePin(){
     // Step 1: verify current PIN by re-authenticating
     try {
       const email=user.phone+"@glassbox.app";
       await sbAuth("token?grant_type=password",{email,password:pf.current+pf.current});
-    } catch { setPinErr("Incorrect current PIN."); return; }
+    } catch(e) { setPinErr(e.offline?e.message:"Incorrect current PIN."); return; }
     if(pf.next!==pf.confirm){setPinErr("New PINs do not match.");setPf(f=>({...f,confirm:""}));return;}
     try {
       // Step 2: update password — this invalidates ALL existing sessions on all devices
@@ -1338,7 +1406,6 @@ function Profile({user,onLogout}) {
     } catch(e) { setPinErr(e.message||"Failed to update PIN. Try again."); }
   }
 
-  if(loading)return <Spinner/>;
   const totalContrib=contribs.reduce((s,c)=>s+c.amount,0);
   const totalReceived=payouts.reduce((s,c)=>s+c.amount,0);
 
@@ -1355,7 +1422,9 @@ function Profile({user,onLogout}) {
         ))}
       </div>
 
-      {tab==="overview"&&(
+      {tab!=="security"&&(state==="loading"||state==="offline")&&<Loading offline={state==="offline"}><BoneRows/></Loading>}
+      {tab!=="security"&&state==="error"&&<><Empty>Your records could not be loaded.</Empty><Btn onClick={load}>Try again</Btn></>}
+      {tab==="overview"&&state==="ready"&&(
         <div>
           <Row title="Paid in" value={fmt(totalContrib)}/>
           <Row title="Received" value={fmt(totalReceived)}/>
@@ -1369,7 +1438,7 @@ function Profile({user,onLogout}) {
           )}
         </div>
       )}
-      {tab==="activity"&&(
+      {tab==="activity"&&state==="ready"&&(
         <div>
           <Section title="Paid in" first>{contribs.length===0?<Empty>Nothing yet.</Empty>:contribs.map(c=><Row key={c.id} title={groupName(c.group_id)} sub={c.mpesa_ref} value={fmt(c.amount)} note={fmtD(c.created_at)}/>)}</Section>
           <Section title="Received">{payouts.length===0?<Empty>Nothing yet.</Empty>:payouts.map(c=><Row key={c.id} title={groupName(c.group_id)} value={fmt(c.amount)} note={fmtD(c.created_at)}/>)}</Section>
@@ -1405,18 +1474,18 @@ export default function App() {
   const [authScreen,setAuthScreen]=useState("landing");
   const [view,setView]=useState("home");
   const [selectedGroup,setSelectedGroup]=useState(null);
-  const [booting,setBooting]=useState(true);
+  const [boot,setBoot]=useState(_token&&_userId?"loading":"done"); // loading, offline or done
 
   // Restore session on load — verify token is still valid then fetch profile
-  useEffect(()=>{
-    if(!_token||!_userId){ setBooting(false); return; }
+  function restore(){
     // Verify the token with Supabase, renewing it if it has expired
-    authFetch(SUPA_URL+"/auth/v1/user")
+    return authFetch(SUPA_URL+"/auth/v1/user")
       .then(r=>{ if(!r.ok)throw new Error("Could not verify session"); return rpc("ensure_profile"); })
-      .then(profile=>{ setUser(profile); setAuthScreen(null); })
-      .catch(e=>console.error(e)) // offline: keep the session, so reopening the app signs back in
-      .finally(()=>setBooting(false));
-  },[]);
+      .then(profile=>{ setUser(profile); setAuthScreen(null); setBoot("done"); })
+      .catch(e=>{ console.error(e); setBoot(e.offline?"offline":"done"); }); // the session is kept, so reopening the app signs back in
+  }
+  useEffect(()=>{ if(boot==="loading")restore(); },[]);
+  useRetry(boot==="offline",restore);
 
   function handleLogin(u){ setUser(u); setAuthScreen(null); setView("home"); }
   function handleLogout(){ setSession(null); setUser(null); setAuthScreen("landing"); setView("home"); }
@@ -1427,7 +1496,7 @@ export default function App() {
     return ()=>{ _onSessionExpired = null; };
   },[]);
 
-  if(booting) return <Spinner/>;
+  if(boot!=="done") return <div style={{maxWidth:640,margin:"0 auto",padding:"0 20px 104px"}}><HomeLoading offline={boot==="offline"}/><Nav view="home" setView={()=>{}}/></div>;
 
   if(!user){
     if(authScreen==="landing")return <Landing onLogin={()=>setAuthScreen("login")} onRegister={()=>setAuthScreen("register")}/>;

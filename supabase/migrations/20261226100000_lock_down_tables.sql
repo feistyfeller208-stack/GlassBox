@@ -1,7 +1,7 @@
 -- Step 3 of 3 (see supabase/README.md). Run this only once the new app is live:
 -- the old app writes to these tables itself, and stops working here.
 --
--- After this the app can read what its user may see, send chat messages, and delete a group its user runs.
+-- After this the app can read what its user may see, and send chat messages.
 -- Everything else goes through the functions from step 1.
 
 revoke all on all tables in schema public from anon, authenticated;
@@ -10,7 +10,6 @@ grant select on public.audit_log, public.contributions, public.cycles, public.gr
   public.messages, public.slots, public.tranches, public.vote_choices, public.votes to authenticated;
 grant select (id, name, phone, role, created_at, email, email_verified) on public.profiles to authenticated;
 grant insert (group_id, user_id, user_name, text, system) on public.messages to authenticated;
-grant delete on public.groups to authenticated;
 
 create or replace function public.is_group_admin(gid uuid) returns boolean language sql stable security definer set search_path = '' as
 $$ select exists (select 1 from public.groups where id = gid and admin_id = auth.uid()) $$;
@@ -29,6 +28,7 @@ drop policy "Authenticated users can view all groups" on public.groups;
 create policy "Members can view their groups" on public.groups for select to authenticated using (admin_id = auth.uid() or public.is_group_member(id));
 drop policy "Authenticated users can create groups" on public.groups;
 drop policy "Admin can update their group" on public.groups;
+drop policy "Admin can delete their group" on public.groups; -- the group decides, see delete_group()
 
 -- Chat: only as yourself, and never as "System"
 drop policy "System can insert messages" on public.messages;
