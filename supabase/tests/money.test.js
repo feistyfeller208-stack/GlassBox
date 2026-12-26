@@ -151,3 +151,27 @@ test("weekly and month-end cycles", async () => {
   assert.equal(Math.round((c.end_date - c.start_date) / 86400000), 7);
   assert.equal((await db.rows("select ('2026-01-31 12:00+00'::timestamptz + interval '1 month')::date::text d"))[0].d, "2026-02-28");
 });
+
+test("a payment reference used twice is recorded, and the group is told", async () => {
+  const g = await db.addGroup(["Amina", "Baraka"], { amount: 10000 });
+  const pay = (name, n, ref) => g.admin.rpc("record_payment", { p_member_id: g.members[name], p_amount: n, p_mpesa_ref: ref });
+  const last = async like => (await g.messages()).filter(m => m.includes(like)).at(-1);
+  await pay("Amina", 5000, "RFG7X2K9AB");
+  assert.match(await last("Amina paid"), /Ref: RFG7X2K9AB$/);
+  await pay("Amina", 5000, " rfg7 x2k9ab ");
+  assert.match(await last("Amina paid"), /Ref: rfg7 x2k9ab\. This reference was already used for Amina's TZS 5,000 on \d\d \w{3} \d{4}\.$/);
+  await pay("Baraka", 4000, "OTHER1"); assert.match(await last("Baraka paid"), /Ref: OTHER1$/);
+  await pay("Baraka", 3000, ""); await pay("Baraka", 3000, "");
+  assert.doesNotMatch(await last("Baraka paid"), /reference/);
+  assert.equal(await g.pool(), 20000);
+  // A loan repayment sent together with a contribution, and the same reference in another group
+  const h = await db.addGroup(["Amina", "Baraka", "Chiku"], { amount: 10000 });
+  await h.payAll();
+  const loan = await h.lend("Baraka", 5000);
+  await h.admin.rpc("record_loan_payment", { p_loan_id: loan.id, p_amount: 1000, p_mpesa_ref: "RFG7X2K9AB" });
+  assert.match((await h.messages()).at(-1), /remaining\. Ref: RFG7X2K9AB$/);
+  await h.admin.rpc("record_loan_payment", { p_loan_id: loan.id, p_amount: 1000, p_mpesa_ref: "RFG7X2K9AB" });
+  assert.match((await h.messages()).at(-1), /already used for Baraka's TZS 1,000 on/);
+  assert.equal(await verifyChain(await chainOf(g)), true); assert.equal(await verifyChain(await chainOf(h)), true);
+  assert.match((await chainOf(g)).filter(a => a.description.includes("Amina")).at(-1).description, /already used for Amina's TZS 5,000/);
+});
