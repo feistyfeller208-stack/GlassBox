@@ -1,4 +1,4 @@
-const CACHE = "glassbox-v1";
+const CACHE = "glassbox-v2";
 const STATIC = ["/", "/index.html"];
 
 self.addEventListener("install", e => {
@@ -25,6 +25,11 @@ self.addEventListener("fetch", e => {
   e.respondWith(
     fetch(e.request)
       .then(res => {
+        // Keep the offline page in step with the scripts it loads
+        if (res.ok && e.request.mode === "navigate") {
+          const page = res.clone();
+          caches.open(CACHE).then(c => c.put("/", page));
+        }
         // Cache successful responses for static assets
         if (res.ok && (e.request.url.includes(".js") || e.request.url.includes(".css") || e.request.url.includes(".html"))) {
           const clone = res.clone();

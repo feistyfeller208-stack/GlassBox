@@ -1,0 +1,33 @@
+# Database and rollout
+
+`migrations/` holds the database changes, `functions/` the email function, and `tests/` checks both the money rules and who can see or change what (`npm test`).
+
+## Putting this version live
+
+Do these in order. Nothing here deletes payments, members, groups or loans.
+
+1. **Prepare the database.** Done on 24 December 2026 with `20261224170243_server_functions.sql`. The app that was live before keeps working. It also marks the four sample groups (`is_example`), which the app lists with the other groups.
+2. **Update the email function, then the app.**
+   - The email function: done on 24 December 2026. The live copy has the sender address written into it as a fallback, because the address doesn't belong in this public repo. Before deploying `functions/send-email-otp` from here, add the function secret `SENDER_EMAIL` (the address Brevo sends from), or no emails go out.
+   - The delete vote: done on 26 December 2026 with `20261226081820_vote_to_delete_group.sql`. The new app's "Delete group" needs it.
+   - Publish the new app and check that you can sign in, open a group and record a payment.
+3. **Lock the tables.** Run `20261226100000_lock_down_tables.sql`. Until then an admin could still delete a group without asking, by going around the app. From here the old app no longer works, so anyone with it still open has to reopen it.
+
+`20261224161754_block_anon_reading_profile_emails_and_codes.sql` is already live.
+
+## In the Supabase dashboard
+
+- **Authentication → Providers → Email: turn off "Confirm email".** Logins are made from phone numbers, so a confirmation email never arrives and new members can't get in.
+- **Edge Functions: delete `hyper-worker`.** The app doesn't use it, and it lets any caller change another member's email.
+
+## Deleting a group
+
+An admin on their own can delete at once. Otherwise `delete_group` asks everyone else: it goes only when every member has said yes, and one No keeps it. An admin who has removed everybody can't delete a group whose records hold other people's money.
+
+## How money is recorded
+
+| Type in `contributions` | Pool |
+|---|---|
+| `contribution`, `loan-repayment` | goes up |
+| `payout`, `tranche-release`, `loan-disbursement` | goes down |
+| `loan-deduction` (kept back from a payout to cover a loan) | no change, the money never left |

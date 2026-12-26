@@ -4,8 +4,8 @@
   "description": "Community savings circles built on full transparency",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#07090f",
-  "theme_color": "#07090f",
+  "background_color": "#ffffff",
+  "theme_color": "#0b5d4a",
   "orientation": "portrait",
   "icons": [
     {
