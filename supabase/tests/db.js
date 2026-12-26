@@ -35,7 +35,7 @@ export async function makeDb({ upTo = "" } = {}) {
     const phone = "2557" + String(10000000 + people++);
     const [{ id }] = await rows("insert into auth.users (email, raw_user_meta_data) values ($1, $2) returning id", [phone + "@glassbox.app", { name }]);
     await as(id).rpc("ensure_profile");
-    if (verified) await rows("update profiles set email_verified = true, email = 'x@example.com' where id = $1", [id]);
+    if (verified) { await rows("update profiles set email = 'x@example.com' where id = $1", [id]); await rows("update profiles set email_verified = true where id = $1", [id]); }
     return { id, name, phone, ...as(id) };
   };
 

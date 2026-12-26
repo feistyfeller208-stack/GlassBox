@@ -73,7 +73,7 @@ test("email codes: five tries, then a new code is needed", async () => {
 });
 
 test("step 1 on its own leaves the app that is live now working, but its Close Cycle can't leave false payout rows", async () => {
-  const old = await makeDb({ upTo: "vote_to_delete" }); const h = await old.addGroup(["Amina", "Baraka"]); const a = h.admin, c = await h.cycle();
+  const old = await makeDb({ upTo: "reset_pin" }); const h = await old.addGroup(["Amina", "Baraka"]); const a = h.admin, c = await h.cycle();
   await a.run("insert into contributions (group_id, member_id, user_id, member_name, amount, type, cycle_id) values ($1, $2, $3, 'Baraka', 100000, 'contribution', $4)", [h.id, h.members.Baraka, h.user("Baraka").id, c.id]);
   assert.equal((await a.run("update slots set paid = 100000, status = 'paid' where cycle_id = $1 and member_id = $2 returning id", [c.id, h.members.Baraka])).length, 1);
   assert.equal((await old.as(null, "anon").run("select id, name, phone from profiles where phone = $1", [h.user("Baraka").phone])).length, 1);

@@ -356,7 +356,7 @@ function Login({onSuccess,onBack}) {
   }
 
   return (
-    <AuthPage title="Welcome back" sub={step===2?`Enter the PIN for ${phone}`:null} onBack={onBack}>
+    <AuthPage title={step===3?"Forgot your PIN?":"Welcome back"} sub={step===2?`Enter the PIN for ${phone}`:null} onBack={step===3?()=>setStep(2):onBack}>
       {err&&<Err>{err}</Err>}
       {step===1&&<>
         <Inp label="Phone number" type="tel" placeholder="0712 345 678" value={phone} onChange={e=>setPhone(e.target.value)}/>
@@ -370,16 +370,16 @@ function Login({onSuccess,onBack}) {
           <Link onClick={()=>{setErr("");setStep(3);}}>Forgot PIN?</Link>
         </div>
       </>}
-      {step===3&&<ForgotPin phone={phone} onBack={()=>setStep(2)}/>}
+      {step===3&&<ForgotPin phone={phone} onSuccess={onSuccess}/>}
     </AuthPage>
   );
 }
 
 // ── Forgot PIN ────────────────────────────────────────────────────────────────
-// The app can't reset a PIN itself yet, so this is how people reach whoever runs Glass Box.
-// Everyone can see these. WhatsApp is the full number in digits, such as 255712345678.
+// How to reach whoever runs Glass Box. Everyone can see these.
+// WhatsApp is the full number in digits, such as 255712345678.
 const HELP = { whatsapp:"255759968552", email:"guyfei208@gmail.com" };
-const ForgotPin=({phone,onBack})=>{
+const HelpContacts=({phone})=>{
   const text=encodeURIComponent(`Hello, I forgot my Glass Box PIN. My number is ${phone}.`);
   const contact=(label,value,href)=>(
     <a href={href} target="_blank" rel="noreferrer" style={{display:"flex",justifyContent:"space-between",gap:12,padding:"14px 0",borderBottom:`1px solid ${C.border}`,color:C.text,textDecoration:"none"}}>
@@ -387,16 +387,60 @@ const ForgotPin=({phone,onBack})=>{
     </a>
   );
   return (
-    <>
-      <p style={{margin:"0 0 12px"}}>Forgot your PIN? Contact us and we'll help you get back in.</p>
-      <div style={{marginBottom:24}}>
-        {HELP.whatsapp&&contact("WhatsApp","+"+HELP.whatsapp,`https://wa.me/${HELP.whatsapp}?text=${text}`)}
-        {HELP.email&&contact("Email",HELP.email,`mailto:${HELP.email}?subject=${encodeURIComponent("Forgot my Glass Box PIN")}&body=${text}`)}
-      </div>
-      <Btn full onClick={onBack}>Back to sign in</Btn>
-    </>
+    <div style={{marginTop:32}}>
+      <div>No confirmed email, or no code? Contact us and we'll help you get back in.</div>
+      {contact("WhatsApp","+"+HELP.whatsapp,`https://wa.me/${HELP.whatsapp}?text=${text}`)}
+      {contact("Email",HELP.email,`mailto:${HELP.email}?subject=${encodeURIComponent("Forgot my Glass Box PIN")}&body=${text}`)}
+    </div>
   );
 };
+
+function ForgotPin({phone,onSuccess}) {
+  const [step,setStep]=useState("send"); const [code,setCode]=useState("");
+  const [pin,setPin]=useState(""); const [again,setAgain]=useState("");
+  const [err,setErr]=useState(""); const [loading,setLoading]=useState(false);
+  const saved=useRef(false);
+
+  async function ask(body){
+    const res=await reach(SUPA_URL+"/functions/v1/reset-pin",{method:"POST",headers,body:JSON.stringify({phone:cleanPhone(phone),...body})});
+    if(!res.ok)throw new Error((await res.json().catch(()=>({}))).error||"Something went wrong. Try again.");
+  }
+  async function send(){
+    setLoading(true);setErr("");
+    try{ await ask({}); setCode(""); setStep("code"); }catch(e){setErr(e.message);}
+    setLoading(false);
+  }
+  async function save(){
+    if(pin!==again){setErr("PINs do not match");setAgain("");return;}
+    setLoading(true);setErr("");
+    // The code only works once, so if just the sign-in fails, only that is tried again
+    try{ if(!saved.current){await ask({code,pin});saved.current=true;} }
+    catch(e){ setErr(e.message);setAgain("");setLoading(false); if(!e.offline){setPin("");setStep("code");} return; }
+    try{
+      setSession(await sbAuth("token?grant_type=password",{email:cleanPhone(phone)+"@glassbox.app",password:pin+pin}));
+      onSuccess(await rpc("ensure_profile"));
+    }catch(e){setErr(authMessage(e));setLoading(false);}
+  }
+
+  return (
+    <>
+      {err&&<Err>{err}</Err>}
+      {step==="send"&&<>
+        <p style={{margin:"0 0 20px"}}>We'll send a code to the email you confirmed in Glass Box. Then you can choose a new PIN.</p>
+        <Btn full onClick={send} disabled={loading}>{loading?"Sending...":"Send code"}</Btn>
+      </>}
+      {step==="code"&&<>
+        <p style={{margin:"0 0 20px"}}>If {phone} has a confirmed email, a code is on its way to it. Check your spam folder too.</p>
+        <Inp label="6-digit code" inputMode="numeric" placeholder="123456" value={code} onChange={e=>setCode(e.target.value.trim())} style={{fontSize:22}}/>
+        <Btn full onClick={()=>{setErr("");setStep("pin");}} disabled={code.length<6}>Continue</Btn>
+        <Link onClick={()=>{setErr("");setStep("send");}} style={{marginTop:8}}>Send a new code</Link>
+      </>}
+      {step==="pin"&&<><PinPad label="Choose a new 4-digit PIN" value={pin} onChange={setPin}/><Btn full onClick={()=>{setErr("");setStep("again");}} disabled={pin.length<4}>Continue</Btn></>}
+      {step==="again"&&<><PinPad label="Enter the same PIN again" value={again} onChange={setAgain}/><Btn full onClick={save} disabled={again.length<4||loading}>{loading?"Saving...":"Save new PIN"}</Btn></>}
+      {(step==="send"||step==="code")&&<HelpContacts phone={phone}/>}
+    </>
+  );
+}
 
 // ── Panel Error Boundary ─────────────────────────────────────────────────────
 class PanelErrorBoundary extends React.Component {
@@ -562,57 +606,63 @@ function GroupBrowser({user,setView,setSelectedGroup}) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// CONFIRM EMAIL
+// Needed to start a group, and to get back in after forgetting the PIN.
+// ─────────────────────────────────────────────────────────────────────────────
+function ConfirmEmail({user,onConfirmed}) {
+  const [email,setEmail]=useState(user.email||""); const [otp,setOtp]=useState("");
+  const [sent,setSent]=useState(false); const [err,setErr]=useState(""); const [loading,setLoading]=useState(false);
+
+  async function send(){
+    if(!email.includes("@")){setErr("Enter a valid email address.");return;}
+    setLoading(true);setErr("");
+    try{
+      const res=await authFetch(SUPA_URL+"/functions/v1/send-email-otp",{method:"POST",body:JSON.stringify({email:email.trim()})});
+      if(!res.ok){const e=await res.json();throw new Error(e.error||"Failed to send code.");}
+      setSent(true);
+    }catch(e){setErr(e.message);}
+    setLoading(false);
+  }
+  async function check(){
+    setLoading(true);setErr("");
+    try{
+      const result=await rpc("verify_email",{p_code:otp});
+      if(result==="verified"){onConfirmed(email.trim());return;}
+      setErr({wrong:"Incorrect code. Try again.",expired:"Code expired. Send a new one.",locked:"Too many wrong codes. Send a new one."}[result]);
+    }catch(e){setErr(e.message);}
+    setLoading(false);
+  }
+
+  return (
+    <>
+      {err&&<Err>{err}</Err>}
+      {!sent?<>
+        <Inp label="Email address" type="email" placeholder="amina@example.com" value={email} onChange={e=>setEmail(e.target.value)}/>
+        <Btn full onClick={send} disabled={loading||!email.trim()}>{loading?"Sending...":"Send code"}</Btn>
+      </>:<>
+        <Inp label={`Enter the 6-digit code sent to ${email}`} inputMode="numeric" placeholder="123456" value={otp} onChange={e=>setOtp(e.target.value)} style={{fontSize:22}}/>
+        <Btn full onClick={check} disabled={loading||otp.trim().length<6}>{loading?"Checking...":"Confirm email"}</Btn>
+        <Link onClick={()=>{setSent(false);setOtp("");setErr("");}} style={{marginTop:8}}>Use a different email</Link>
+      </>}
+    </>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // CREATE GROUP
 // ─────────────────────────────────────────────────────────────────────────────
 function CreateGroup({user,setView,onGroupCreated,onUserUpdate}) {
-  const [otp,setOtp]=useState("");
   const [form,setForm]=useState({name:"",contributionAmount:"",payoutSchedule:"monthly",payoutPercent:"25",interestRate:"10",maxLoanMultiplier:"2",description:""});
   const [loading,setLoading]=useState(false);
   const [emailStep,setEmailStep]=useState(user.email_verified!==true);
-  const [email,setEmail]=useState(user.email||"");
-  const [emailSent,setEmailSent]=useState(false);
-  const [emailErr,setEmailErr]=useState("");
   const set=k=>e=>setForm(f=>({...f,[k]:e.target.value}));
-
-  async function sendVerification(){
-  if(!email.trim()||!email.includes("@")){setEmailErr("Enter a valid email address.");return;}
-  setLoading(true);setEmailErr("");
-  try{
-    const res=await authFetch(SUPA_URL+"/functions/v1/send-email-otp",{
-      method:"POST",
-      body:JSON.stringify({email:email.trim()}),
-    });
-    if(!res.ok){const e=await res.json();throw new Error(e.error||"Failed to send code.");}
-    setEmailSent(true);
-  }catch(e){setEmailErr(e.message);}
-  setLoading(false);
-  }
-
-  async function verifyOtp(){
-  if(!otp.trim()||otp.length<6){setEmailErr("Enter the 6-digit code.");return;}
-  setLoading(true);setEmailErr("");
-  try{
-    const result=await rpc("verify_email",{p_code:otp});
-    if(result==="verified"){ onUserUpdate({email_verified:true,email:email.trim()}); setEmailStep(false); }
-    else setEmailErr({wrong:"Incorrect code. Try again.",expired:"Code expired. Send a new one.",locked:"Too many wrong codes. Send a new one."}[result]);
-  }catch(e){setEmailErr(e.message);}
-  setLoading(false);
-     }
 
   const top=title=><><Back onClick={()=>setView("groups")}/><div style={{margin:"10px 0 20px"}}><Title>{title}</Title></div></>;
   if(emailStep) return(
     <div style={{paddingTop:10}}>
       {top("First, confirm your email")}
       <p style={{margin:"0 0 20px"}}>Every group admin needs one, so we can reach you if something goes wrong with your group.</p>
-      {emailErr&&<Err>{emailErr}</Err>}
-      {!emailSent?<>
-        <Inp label="Email address" type="email" placeholder="amina@example.com" value={email} onChange={e=>setEmail(e.target.value)}/>
-        <Btn full onClick={sendVerification} disabled={loading||!email.trim()}>{loading?"Sending...":"Send code"}</Btn>
-      </>:<>
-        <Inp label={`Enter the 6-digit code sent to ${email}`} inputMode="numeric" placeholder="123456" value={otp} onChange={e=>setOtp(e.target.value)} style={{fontSize:22}}/>
-        <Btn full onClick={verifyOtp} disabled={loading||otp.length<6}>{loading?"Checking...":"Confirm email"}</Btn>
-        <Link onClick={()=>{setEmailSent(false);setOtp("");setEmailErr("");}} style={{marginTop:8}}>Use a different email</Link>
-      </>}
+      <ConfirmEmail user={user} onConfirmed={email=>{onUserUpdate({email_verified:true,email});setEmailStep(false);}}/>
     </div>
   );
 
@@ -1368,7 +1418,8 @@ function LoanRequestModal({group,user,members,loans,pool,act,onClose}) {
 // ─────────────────────────────────────────────────────────────────────────────
 // PROFILE
 // ─────────────────────────────────────────────────────────────────────────────
-function Profile({user,onLogout}) {
+function Profile({user,onLogout,onUserUpdate}) {
+  const [emailModal,setEmailModal]=useState(false);
   const [tab,setTab]=useState("overview");
   const [contribs,setContribs]=useState([]);
   const [payouts,setPayouts]=useState([]);
@@ -1475,12 +1526,17 @@ function Profile({user,onLogout}) {
       )}
       {tab==="security"&&(
         <div>
-          <Row title="Email" sub={user.email||"None yet. You need one to start a group."} note={user.email?(user.email_verified?"Confirmed":"Not confirmed"):null}/>
+          <Row title="Email" sub={<>{user.email&&<>{user.email}<br/></>}{!user.email_verified&&"Confirm one so you can get back in if you forget your PIN."}</>} note={user.email_verified?"Confirmed":<Link style={{padding:0}} onClick={()=>setEmailModal(true)}>{user.email?"Confirm":"Add email"}</Link>}/>
           <Row title="PIN" sub="The only thing that protects your account. Tell nobody." note={<Link style={{padding:0}} onClick={()=>setPinModal(true)}>Change PIN</Link>}/>
         </div>
       )}
       {tab!=="activity"&&<div style={{marginTop:24}}><Btn variant="plain" onClick={onLogout}>Sign out</Btn></div>}
 
+      {emailModal&&(
+        <Modal title="Confirm your email" onClose={()=>setEmailModal(false)}>
+          <ConfirmEmail user={user} onConfirmed={email=>{onUserUpdate({email_verified:true,email});setEmailModal(false);}}/>
+        </Modal>
+      )}
       {pinModal&&(
         <Modal title="Change PIN" onClose={()=>{setPinModal(false);setPinErr("");setPf({current:"",next:"",confirm:""});}}>
           <PinPad label="Current PIN" value={pf.current} onChange={v=>setPf(f=>({...f,current:v}))}/>
@@ -1516,6 +1572,7 @@ export default function App() {
   useRetry(boot==="offline",restore);
 
   function handleLogin(u){ setUser(u); setAuthScreen(null); setView("home"); }
+  const updateUser=patch=>setUser(u=>({...u,...patch}));
   function handleLogout(){ setSession(null); setUser(null); setAuthScreen("landing"); setView("home"); }
 
   // Register session expiry handler — redirects to login if token expires mid-session
@@ -1539,9 +1596,9 @@ export default function App() {
       <div style={{maxWidth:640,margin:"0 auto",padding:inGroup?0:"0 20px 104px"}}>
         {view==="home"&&<Home user={user} setView={setView} setSelectedGroup={setSelectedGroup}/>}
         {view==="groups"&&<GroupBrowser user={user} setView={setView} setSelectedGroup={setSelectedGroup}/>}
-        {view==="create-group"&&<CreateGroup user={user} setView={setView} onUserUpdate={patch=>setUser(u=>({...u,...patch}))} onGroupCreated={id=>{setSelectedGroup(id);setView("group-detail");}}/>}
+        {view==="create-group"&&<CreateGroup user={user} setView={setView} onUserUpdate={updateUser} onGroupCreated={id=>{setSelectedGroup(id);setView("group-detail");}}/>}
         {view==="group-detail"&&selectedGroup&&<GroupDetail user={user} groupId={selectedGroup} setView={setView}/>}
-        {view==="profile"&&<Profile user={user} onLogout={handleLogout}/>}
+        {view==="profile"&&<Profile user={user} onLogout={handleLogout} onUserUpdate={updateUser}/>}
       </div>
     </div>
   );
