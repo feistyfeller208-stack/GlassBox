@@ -378,7 +378,7 @@ function Login({onSuccess,onBack}) {
 // ── Forgot PIN ────────────────────────────────────────────────────────────────
 // The app can't reset a PIN itself yet, so this is how people reach whoever runs Glass Box.
 // Everyone can see these. WhatsApp is the full number in digits, such as 255712345678.
-const HELP = { whatsapp:"", email:"" };
+const HELP = { whatsapp:"255759968552", email:"guyfei208@gmail.com" };
 const ForgotPin=({phone,onBack})=>{
   const text=encodeURIComponent(`Hello, I forgot my Glass Box PIN. My number is ${phone}.`);
   const contact=(label,value,href)=>(
