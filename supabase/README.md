@@ -11,7 +11,7 @@ Do these in order. Nothing here deletes payments, members, groups or loans.
    - The email function: done on 24 December 2026. The live copy has the sender address written into it as a fallback, because the address doesn't belong in this public repo. Before deploying `functions/send-email-otp` from here, add the function secret `SENDER_EMAIL` (the address Brevo sends from), or no emails go out.
    - The delete vote: done on 26 December 2026 with `20261226081820_vote_to_delete_group.sql`. The new app's "Delete group" needs it.
    - The new app was published on 26 December 2026.
-   - Resetting a PIN by email, in this order: run `20261226090000_reset_pin_by_email.sql`, deploy `functions/reset-pin` (it needs `SENDER_EMAIL` too, or the same fallback), then publish the app that uses it.
+   - Resetting a PIN by email: done on 26 December 2026 with `20261226085309_reset_pin_by_email.sql` and `functions/reset-pin`. The live function has the same sender address fallback as the other one, so set `SENDER_EMAIL` before deploying it from here.
 3. **Lock the tables.** Run `20261226100000_lock_down_tables.sql`. Until then an admin could still delete a group without asking, by going around the app. From here the old app no longer works, so anyone with it still open has to reopen it.
 
 `20261224161754_block_anon_reading_profile_emails_and_codes.sql` is already live.
