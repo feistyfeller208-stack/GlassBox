@@ -1,6 +1,6 @@
 # Database and rollout
 
-`migrations/` holds the database changes, `functions/` the email function, and `tests/` checks both the money rules and who can see or change what (`npm test`).
+`migrations/` holds the database changes, `functions/` the two functions that send emails, and `tests/` checks both the money rules and who can see or change what (`npm test`).
 
 ## Putting this version live
 
@@ -10,7 +10,8 @@ Do these in order. Nothing here deletes payments, members, groups or loans.
 2. **Update the email function, then the app.**
    - The email function: done on 24 December 2026. The live copy has the sender address written into it as a fallback, because the address doesn't belong in this public repo. Before deploying `functions/send-email-otp` from here, add the function secret `SENDER_EMAIL` (the address Brevo sends from), or no emails go out.
    - The delete vote: done on 26 December 2026 with `20261226081820_vote_to_delete_group.sql`. The new app's "Delete group" needs it.
-   - Publish the new app and check that you can sign in, open a group and record a payment.
+   - The new app was published on 26 December 2026.
+   - Resetting a PIN by email: done on 26 December 2026 with `20261226085309_reset_pin_by_email.sql` and `functions/reset-pin`. The live function has the same sender address fallback as the other one, so set `SENDER_EMAIL` before deploying it from here.
 3. **Lock the tables.** Run `20261226100000_lock_down_tables.sql`. Until then an admin could still delete a group without asking, by going around the app. From here the old app no longer works, so anyone with it still open has to reopen it.
 
 `20261224161754_block_anon_reading_profile_emails_and_codes.sql` is already live.
@@ -19,6 +20,12 @@ Do these in order. Nothing here deletes payments, members, groups or loans.
 
 - **Authentication → Providers → Email: turn off "Confirm email".** Logins are made from phone numbers, so a confirmation email never arrives and new members can't get in.
 - **Edge Functions: delete `hyper-worker`.** The app doesn't use it, and it lets any caller change another member's email.
+
+## Resetting a PIN
+
+Someone who is signed out can ask for a code. `reset-pin` only ever sends it to the email that account confirmed, and gives the same answer when there is no account or no confirmed email. Codes last 10 minutes, with five tries each, one a minute and five a day. They are kept in `private.pin_resets`, where nobody signed in can read them. An email that changes has to be confirmed again before it can reset anything.
+
+People without a confirmed email see the contacts in `HELP` in `App.jsx`. Before resetting a PIN for someone by hand, make sure it is really them.
 
 ## Deleting a group
 
