@@ -12,7 +12,8 @@ Do these in order. Nothing here deletes payments, members, groups or loans.
    - The delete vote: done on 26 December 2026 with `20261226081820_vote_to_delete_group.sql`. The new app's "Delete group" needs it.
    - The new app was published on 26 December 2026.
    - Resetting a PIN by email: done on 26 December 2026 with `20261226085309_reset_pin_by_email.sql` and `functions/reset-pin`. The live function has the same sender address fallback as the other one, so set `SENDER_EMAIL` before deploying it from here.
-3. **Lock the tables.** Run `20261226100000_lock_down_tables.sql`. Until then an admin could still delete a group without asking, by going around the app. From here the old app no longer works, so anyone with it still open has to reopen it.
+3. **Lock the tables.** Done on 26 December 2026 with `20261226094950_lock_down_tables.sql`. The app can only read what its user may see and send chat messages, and everything else goes through the functions. The rules from before are in `tests/baseline.sql`, in case they are ever needed.
+4. **Warn about a payment reference used twice.** Done on 26 December 2026 with `20261226100043_repeated_payment_reference.sql`, and the app was published after it.
 
 `20261224161754_block_anon_reading_profile_emails_and_codes.sql` is already live.
 
@@ -30,6 +31,10 @@ People without a confirmed email see the contacts in `HELP` in `App.jsx`. Before
 ## Deleting a group
 
 An admin on their own can delete at once. Otherwise `delete_group` asks everyone else: it goes only when every member has said yes, and one No keeps it. An admin who has removed everybody can't delete a group whose records hold other people's money.
+
+## Payment references
+
+Every M-Pesa payment has its own reference, so the same one twice may be one payment counted twice. The admin is warned before recording it, and the chat and audit log say where it was used before. It isn't blocked, because one payment can cover two people, or a contribution and a loan. The app can't check with M-Pesa that a reference is real.
 
 ## How money is recorded
 

@@ -954,7 +954,7 @@ function GroupDetail({user,groupId,setView}) {
       )}
 
       {/* Modals */}
-      {modal==="payment"&&<PaymentModal members={activeMembers} cycleSlots={cycleSlots} loans={loans} repayLoan={repayLoan} onRecord={recordPayment} onClose={closeModal}/>}
+      {modal==="payment"&&<PaymentModal members={activeMembers} contributions={contributions} cycleSlots={cycleSlots} loans={loans} repayLoan={repayLoan} onRecord={recordPayment} onClose={closeModal}/>}
       {modal==="add-member"&&<AddMemberModal groupId={groupId} act={act} onClose={closeModal}/>}
       {modal==="vote"&&<CreateVoteModal groupId={groupId} act={act} onClose={closeModal}/>}
       {modal==="loan-request"&&<LoanRequestModal group={group} user={user} members={activeMembers} loans={loans} pool={availablePool(pool,tranches)} act={act} onClose={closeModal}/>}
@@ -1321,7 +1321,7 @@ function CloseCycleModal({cycle,act,onClose}) {
     </Modal>
   );
 }
-function PaymentModal({members,cycleSlots,loans,repayLoan,onRecord,onClose}) {
+function PaymentModal({members,contributions,cycleSlots,loans,repayLoan,onRecord,onClose}) {
   const [memberId,setMemberId]=useState(repayLoan?.member_id||""); const [amount,setAmount]=useState(""); const [ref,setRef]=useState("");
   const [purpose,setPurpose]=useState(repayLoan?"loan":"contribution");
 
@@ -1337,6 +1337,15 @@ function PaymentModal({members,cycleSlots,loans,repayLoan,onRecord,onClose}) {
   const suggested=forLoan?Math.min(loan.installment,loanLeft):owed;
   const isPartial=!forLoan&&Number(amount)>0&&Number(amount)<left;
   const isOverpay=Number(amount)>left;
+  // Every M-Pesa payment has its own reference, so a repeat may be one payment counted twice
+  const [before,setBefore]=useState(null); // what was there when they pressed Record, so the new payment isn't its own repeat
+  const plain=r=>(r||"").replace(/\s/g,"").toUpperCase();
+  const used=plain(ref)&&(before||contributions).filter(c=>plain(c.mpesa_ref)===plain(ref)).sort((a,b)=>a.created_at<b.created_at?-1:1)[0];
+
+  async function record(){
+    setBefore(contributions);
+    try{ await onRecord({memberId,loan:forLoan?loan:null,amount,ref}); }finally{ setBefore(null); }
+  }
 
   const options=members.map(m=>({m,...duesOf(m.id)})).filter(o=>o.slot||o.loan);
   const describe=o=>[o.owed>0&&o.slot.paid>0?`${fmt(o.slot.paid)} paid, ${fmt(o.owed)} remaining`:"",o.loanLeft>0?`loan: ${fmt(o.loanLeft)} left`:"",!o.owed&&!o.loanLeft?"fully paid":""].filter(Boolean).join(" · ");
@@ -1359,7 +1368,8 @@ function PaymentModal({members,cycleSlots,loans,repayLoan,onRecord,onClose}) {
       <Inp label="Amount (TZS)" type="number" placeholder={left>0?String(suggested):""} value={amount} onChange={e=>setAmount(e.target.value)} error={isOverpay?`That is more than the ${fmt(left)} they owe.`:""}/>
       {isPartial&&<div style={{...small,margin:"-8px 0 16px"}}>This is part of it. They will still owe {fmt(left-Number(amount))}.</div>}
       <Inp label="M-Pesa reference (optional)" placeholder="e.g. RFG7X2K9AB" value={ref} onChange={e=>setRef(e.target.value)}/>
-      <Btn full onClick={()=>onRecord({memberId,loan:forLoan?loan:null,amount,ref})} disabled={!memberId||!(Number(amount)>0)||isOverpay}>Record</Btn>
+      {used&&<Err>This reference was already used for {used.member_name}'s {fmt(used.amount)} on {fmtD(used.created_at)}. Make sure it isn't the same payment twice. If you record it, the group will see this too.</Err>}
+      <Btn full onClick={record} disabled={!memberId||!(Number(amount)>0)||isOverpay}>{used?"Record it anyway":"Record"}</Btn>
     </Modal>
   );
 }
